@@ -29,7 +29,10 @@ def caption(step):
         return '  ·  '.join([KINDS[k],f"{step['score']*100:g}%",f"{step['timeout']:g} 秒",*extras,where])
     if k=='demo':return "仅供本地练习"
     if k=='keys':return '按键组合   ·   '+step['value']
-    if k=='type':return f"输入文字   ·   {len(step['value'])} 字符"
+    if k=='clear_text':return "仅清空   ·   删除输入框中的全部文字"
+    if k in TEXT_MODES:
+        mode="追加输入" if k=='type' else KINDS[k]
+        return f"{mode}   ·   {len(step['value'])} 字符"
     if k=='delay':return f"等待时长   ·   {step['seconds']:g} 秒"
     if k=='focus':return '激活窗口   ·   '+step['title']
     if k=='scroll':return ('向上' if step['lines']>0 else '向下')+f"滚动 {abs(step['lines'])} 格"
@@ -381,8 +384,9 @@ class Studio(tk.Tk):
             if selected:rect(ca,x+1,y+15,x+4,y+51,1,SEA)
             txt(ca,x+24,y+33,f'{i+1:02}',12,SEA if selected else SUB,True,'center')
             col={'download':('#E2F6F1','#167561'),'if_image':('#F1EAFE','#7246BE'),'repeat':('#F1EAFE','#7246BE'),'end':('#E7EDFA','#4C659F'), 'delay':('#FFF3DE','#A66A12'),'wait':('#E5F5ED','#187354'),'type':('#ECEBFF','#5645B6'),'keys':('#ECEBFF','#5645B6'),'focus':('#E8EFFF','#3564A3'),'demo':('#E8EFFF','#3564A3')}.get(knd,(LIGHT,SEA))
+            if knd in ('replace_text','clear_text'): col=('#FFF1E8','#B65616')
             rect(ca,x+46,y+14,x+84,y+52,9,col[0])
-            ico(ca,knd,x+65,y+33,col[1],20)
+            ico(ca,'type' if knd in TEXT_MODES else knd,x+65,y+33,col[1],20)
             room=right-x-(341 if knd in VISUAL else 245)
             title=st.get('name') or KINDS[knd]
             sub=caption(st)

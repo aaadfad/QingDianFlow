@@ -6,7 +6,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,QINGDIAN_DATA=folder):
     import engine as e
@@ -67,6 +67,110 @@ class EngineTests(unittest.TestCase):
 
     def run_steps(self,*steps,start=0):
         self.runner.execute(list(steps),countdown=0,start=start)
+
+    def test_text_modes_require_an_anchor_and_valid_payload(self):
+        focus=dict(kind="focus",title="目标")
+        for step in [dict(kind="type",value="内容"),dict(kind="replace_text",value="新值"),
+                     dict(kind="clear_text")]:
+            e.check_flow([focus,step])
+            with self.assertRaises(e.Halt): e.check_flow([focus,step],start=1)
+        for step in [dict(kind="clear_text",value=""),dict(kind="replace_text",value=""),
+                     dict(kind="replace_text",value="\n\t"),dict(kind="type",value="旧值",mode="clear")]:
+            with self.assertRaises(e.Halt): e.check_flow([focus,step])
+            with self.assertRaises(e.Halt): self.runner._act(step)
+        e.u.SendInput.assert_not_called()
+        self.api.keybd_event.assert_not_called()
+
+    def test_append_preserves_original_unicode_path(self):
+        with patch.object(e,"_FocusedEditor") as ui:
+            self.run_steps(dict(kind="focus",title="目标"),dict(kind="type",value="甲\t😀\n乙"))
+            ui.assert_not_called()
+        self.assertEqual(e.unicode_char.call_args_list,[call("甲"),call("😀"),call("乙")])
+        self.assertEqual([a.args[0] for a in self.api.keybd_event.call_args_list],[9,9,13,13])
+
+    def test_replace_and_clear_use_a_single_targeted_write_each(self):
+        editor=Mock(value=True)
+        with patch.object(e,"_FocusedEditor",return_value=editor):
+            text="报表 {今天} 😀"
+            self.run_steps(dict(kind="focus",title="目标"),dict(kind="replace_text",value=text),
+                           dict(kind="clear_text"))
+        self.assertEqual(editor.set_value.call_args_list,[call(e.dates(text)),call("")])
+        editor.select_all.assert_not_called()
+        e.unicode_char.assert_not_called()
+        self.api.keybd_event.assert_not_called()
+        e.u.SendInput.assert_not_called()
+        self.assertNotIn("报表","".join(self.log))
+
+    def test_direct_write_failure_does_not_trigger_fallback(self):
+        editor=Mock(value=True)
+        editor.set_value.side_effect=OSError("敏感内容")
+        with patch.object(e,"_FocusedEditor",return_value=editor),self.assertRaises(e.Halt) as error:
+            self.run_steps(dict(kind="focus",title="目标"),dict(kind="replace_text",value="新内容"))
+        self.assertNotIn("敏感内容",str(error.exception))
+        editor.set_value.assert_called_once()
+        editor.select_all.assert_not_called()
+        e.unicode_char.assert_not_called()
+        e.u.SendInput.assert_not_called()
+
+    def test_rich_editor_requires_entire_selection_before_overwrite(self):
+        editor=Mock(value=False)
+        with patch.object(e,"_FocusedEditor",return_value=editor):
+            self.run_steps(dict(kind="focus",title="目标"),dict(kind="replace_text",value="甲乙"))
+        editor.verify_selection.assert_called_once()
+        self.assertEqual(e.unicode_char.call_args_list,[call("甲"),call("乙")])
+        e.u.SendInput.assert_not_called()
+        self.api.keybd_event.assert_not_called()
+        e.u.SendInput.return_value=2
+        with patch.object(e,"_FocusedEditor",return_value=editor):
+            self.run_steps(dict(kind="focus",title="目标"),dict(kind="clear_text"))
+        events=e.u.SendInput.call_args.args[1]
+        self.assertEqual([(v.u.key.vk,v.u.key.flags) for v in events],[(8,0),(8,e.C.KEYEVENTF_KEYUP)])
+        editor.verify_selection.return_value=False
+        with patch.object(e,"_FocusedEditor",return_value=editor):
+            self.run_steps(dict(kind="focus",title="目标"),dict(kind="clear_text"))
+        e.u.SendInput.assert_called_once()
+
+    def test_pause_stop_or_changed_focus_does_not_erase_selection(self):
+        self.runner.set_anchor(8)
+        for outcome in ("pause","stop","window","control","selection"):
+            with self.subTest(outcome=outcome):
+                self.clock.stopped=False
+                self.paused.clear()
+                self.foreground=8
+                editor=Mock(value=False)
+                if outcome=="pause": editor.select_all.side_effect=self.paused.set
+                elif outcome=="stop": editor.select_all.side_effect=self.clock.set
+                elif outcome=="window": editor.verify_selection.side_effect=lambda:setattr(self,"foreground",9)
+                elif outcome=="control": editor.verify.side_effect=[None,e.Halt("焦点已改变")]
+                else: editor.verify_selection.side_effect=e.Halt("选区已改变")
+                with patch.object(e,"_FocusedEditor",return_value=editor),self.assertRaises(e.Halt):
+                    self.runner._act(dict(kind="clear_text"))
+                editor.set_value.assert_not_called()
+                e.u.SendInput.assert_not_called()
+                self.api.keybd_event.assert_not_called()
+
+    def test_cross_process_editor_must_belong_to_the_activated_window(self):
+        editor=e._FocusedEditor.__new__(e._FocusedEditor)
+        editor.element=1
+        editor.client=2
+        editor._object=Mock(side_effect=lambda *a,**kw:3 if a[1]==16 else 4)
+        def hwnd(item,method,out):
+            self.assertEqual(method,36)
+            out[0]=33 if item==4 else None
+        self.gui.IsWindow.return_value=True
+        self.gui.GetAncestor.return_value=8
+        with patch.object(e,"_uia_int",return_value=333),patch.object(e,"_uia",side_effect=hwnd):
+            self.assertTrue(editor.belongs_to(8,9))
+            self.assertFalse(editor.belongs_to(7,9))
+            editor._object.side_effect=lambda *a,**kw:None
+            self.assertFalse(editor.belongs_to(8,9))
+
+    def test_editor_rejects_password_disabled_and_unfocused_fields(self):
+        editor=e._FocusedEditor.__new__(e._FocusedEditor)
+        editor.element=1
+        for flags in ([1,1,1],[1,0],[0]):
+            with patch.object(e,"_uia_int",side_effect=flags),self.assertRaises(e.Halt):
+                editor.verify()
 
     def test_deadline_prevents_late_match_and_late_click(self):
         def miss(*args,**kwargs):

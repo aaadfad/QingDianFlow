@@ -3,7 +3,7 @@ import json, os
 from zipfile import ZipFile, BadZipFile, ZIP_DEFLATED, ZIP_STORED
 from pathlib import Path
 from PIL import Image
-from storage import (new_id, new_flow, template, save, validate_steps, VISUAL)
+from storage import (new_id, new_flow, template, save, validate_steps, VISUAL, TEXT_MODES)
 
 MAX_MANIFEST=4*1024*1024
 MAX_IMAGE=24*1024*1024
@@ -13,6 +13,9 @@ MAX_IMAGES=2048
 def image_names(steps):
     return {s["image"] for s in steps if s['kind'] in VISUAL}
 
+def package_version(steps):
+    return 2 if any(TEXT_MODES.get(s["kind"]) in ("replace","clear") for s in steps) else 1
+
 def check_png(path):
     with Image.open(path,formats=["PNG"]) as img:
         if img.width*img.height>20000000:raise ValueError("图片分辨率过大。")
@@ -21,7 +24,7 @@ def check_png(path):
 def export_flow(flow,dest):
     validate_steps(flow["steps"])
     names=image_names(flow["steps"])
-    data=json.dumps(dict(format=1,name=flow['name'],steps=flow['steps']),ensure_ascii=False).encode()
+    data=json.dumps(dict(format=package_version(flow['steps']),name=flow['name'],steps=flow['steps']),ensure_ascii=False).encode()
     if len(data)>MAX_MANIFEST or len(names)>MAX_IMAGES: raise ValueError("流程过大，请拆分后导出。")
     dest=Path(dest)
     tmp=dest.with_name(new_id()+".tmp")
@@ -44,10 +47,12 @@ def _install(archive):
         raw=f.read(MAX_MANIFEST+1)
     if len(raw)>MAX_MANIFEST:raise ValueError("流程文件过大。")
     obj=json.loads(raw.decode('utf-8-sig'))
-    if obj.get('format',1)!=1:raise ValueError("无法识别的流程包版本。")
+    version=obj.get('format',1)
+    if type(version) is not int or version not in (1,2):raise ValueError("无法识别的流程包版本。")
     if not isinstance(obj.get('name'),str) or not obj['name'].strip(): raise ValueError("流程名无效。")
     steps=obj["steps"]
     validate_steps(steps)
+    if version<package_version(steps):raise ValueError("流程包版本与清空操作不匹配。")
     refs=image_names(steps)
     if len(refs)>MAX_IMAGES:raise ValueError("图片过多。")
     new=new_flow((obj['name'].strip()[:34]+'（导入）'))

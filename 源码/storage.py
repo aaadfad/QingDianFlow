@@ -10,13 +10,16 @@ FLOWS, IMAGES, LOGS = (HOME/x for x in ("flows","images","logs"))
 for folder in (FLOWS, IMAGES, LOGS):
     folder.mkdir(exist_ok=True, parents=True)
 APP = "轻点流程"
-VERSION = "1.2"
+VERSION = "1.2.1"
 MIN_SCORE = .50
 DEFAULT_SCORE = .93
 DAYS = "一二三四五六日"
 KINDS = {"click":"单击图片","double":"双击图片","right":"右键图片","move":"移到图片","wait":"等待图片出现","gone":"等待图片消失",
          "delay":"等待时长","type":"输入文字","keys":"按键组合","focus":"激活窗口","demo":"打开练习窗口"}
 KINDS.update(if_image="如果图片出现", repeat="循环执行", end="结束", download="等待下载完成",scroll="滚动鼠标")
+# 清空操作使用独立类型，旧程序会拒绝未知类型，避免把替换当成追加。
+TEXT_MODES = {"type":"append", "replace_text":"replace", "clear_text":"clear"}
+KINDS.update(replace_text="清空后输入", clear_text="仅清空")
 VISUAL = ("click","double","right","move","wait","gone","if_image")
 BLOCKS = ("if_image","repeat")
 def block_pairs(steps):
@@ -74,6 +77,21 @@ def scheduled_copy(flow):
     if not s.get("enabled") or not s.get("approved"):
         raise ValueError("未找到已确认的定时版本，请重新保存定时。")
     return dict(flow,steps=s["approved"])
+
+def validate_text_step(step):
+    mode=TEXT_MODES.get(step.get("kind"))
+    if mode is None or "mode" in step:
+        raise ValueError("输入方式无效。")
+    if mode=="clear":
+        if "value" in step: raise ValueError("仅清空步骤不能包含输入内容。")
+    else:
+        text=step.get("value")
+        if not isinstance(text,str) or not 1<=len(text)<=2000 or not text.strip("\r"):
+            raise ValueError("请填写 1 至 2000 字。")
+        if mode=="replace" and not text.strip("\r\n\t"):
+            raise ValueError("请输入替换文字。如需删除全部内容，请选择「仅清空」。")
+    return mode
+
 def validate_steps(steps):
     if not isinstance(steps,list) or len(steps)>10000: raise ValueError("步骤数量或格式异常。")
     for i,st in enumerate(steps,1):
@@ -93,7 +111,10 @@ def validate_steps(steps):
             if not valid_image_name(st.get("image")) or not (MIN_SCORE<=st['score']<=1 and .5<=st['timeout']<=600):
                 raise ValueError(f"第 {i} 步图片参数异常。")
             if not all(isinstance(st.get(k,""),str) for k in ("exe","title")): raise ValueError('窗口名称无效。')
-        if op in ('type','keys','focus') and not isinstance(st.get("title" if op=="focus" else "value"),str): raise ValueError("步骤参数缺失。")
+        if op in TEXT_MODES:
+            try: validate_text_step(st)
+            except ValueError as e: raise ValueError(f"第 {i} 步：{e}") from e
+        if op in ('keys','focus') and not isinstance(st.get("title" if op=="focus" else "value"),str): raise ValueError("步骤参数缺失。")
         if op=='delay' and not .1<=st['seconds']<=3600: raise ValueError("等待时间无效。")
         if op=='download':
             check_pattern(st['pattern'])

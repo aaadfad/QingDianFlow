@@ -1,10 +1,13 @@
 """ImgClickFlow 2.0 识图和执行。使用物理像素，匹配前检查窗口，禁止模糊目标输入。"""
 import ctypes as c, time, threading, re, io, struct, os, fnmatch
 from ctypes import wintypes as W
+from contextlib import ExitStack
 from pathlib import Path
+from uuid import UUID
 import win32gui as G, win32process as WP, win32api, win32con as C
 from PIL import ImageGrab, ImageStat
-from storage import HOME, VISUAL, KINDS, MIN_SCORE, dates, template, block_pairs, check_pattern
+from storage import (HOME, VISUAL, KINDS, MIN_SCORE, TEXT_MODES, validate_text_step,
+                     dates, template, block_pairs, check_pattern)
 
 u=c.windll.user32
 k=c.windll.kernel32
@@ -225,6 +228,108 @@ def unicode_char(ch):
         for f in (4,6): events.append(INPUT(1,DATA(key=KEY(0,code,f,0,0))))
     arr=(INPUT*len(events))(*events)
     guard(u.SendInput(len(events),arr,c.sizeof(INPUT))==len(events),'文字输入受阻，请检查窗口权限。')
+
+# 仅在替换/清空时使用系统 UI Automation。直接调用 Windows 的稳定 COM 接口，
+# 仅查控件属性和窗口归属，不读取输入内容或剪贴板。方法序号来自 UIAutomationClient.h。
+def _uia(obj,slot,*args):
+    table=c.cast(obj,c.POINTER(c.POINTER(W.LPVOID)))[0]
+    result=W.ULONG if slot==2 else c.HRESULT  # IUnknown.Release 返回引用计数
+    method=c.WINFUNCTYPE(result,W.LPVOID,*(type(a) for a in args))(table[slot])
+    return method(obj,*args)
+
+def _uia_int(obj,slot,*args):
+    value=c.c_int()
+    _uia(obj,slot,*args,c.pointer(value))
+    return value.value
+
+def _guid(text):
+    return (c.c_byte*16).from_buffer_copy(UUID(text).bytes_le)
+
+class _FocusedEditor:
+    """短生命周期的控件引用。失败时不降级成对未知窗口发送删除键。"""
+    def __init__(self,stack,anchor,pid):
+        self.stack=stack
+        ole=c.oledll.ole32
+        ole.CoInitializeEx(None,0)
+        stack.callback(c.windll.ole32.CoUninitialize)
+        self.client=W.LPVOID()
+        ole.CoCreateInstance(_guid("e22ad333-b25f-460c-83d0-0581107395c9"),None,1,
+                             _guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a"),c.byref(self.client))
+        stack.callback(_uia,self.client,2)
+        # IUIAutomation2：仅设置本次客户端，不让自动化接口把焦点抢回来。
+        _uia(self.client,59,W.BOOL(False))
+        _uia(self.client,61,W.DWORD(1500))  # ConnectionTimeout
+        _uia(self.client,63,W.DWORD(1200))  # TransactionTimeout
+        self.element=self._object(self.client,8)  # GetFocusedElement
+        guard(_uia_int(self.element,21) in (50004,50030) and self.belongs_to(anchor,pid),
+              "未识别到目标窗口内的编辑框，请先点击输入区域。")
+        self.verify()
+        # GetCurrentPatternAs 取得指定接口，不能将 IUnknown 直接当作模式接口。
+        self.value=self._object(self.element,14,c.c_int(10002),
+                                _guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9"),optional=True)
+        if self.value:
+            guard(not _uia_int(self.value,5),"输入框只读，已停止。")
+        else:
+            self.text=self._object(self.element,14,c.c_int(10014),
+                                   _guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a"))
+            self.document=self._object(self.text,7)  # DocumentRange
+            # UIA_IsReadOnlyAttributeId，混合值或未公开的属性均不能视为可写。
+            variant=(c.c_uint64*3)()
+            try:
+                _uia(self.document,9,c.c_int(40015),c.pointer(variant))
+                guard((variant[0]&0xffff)==11 and (variant[1]&0xffff)==0,"无法确认输入框可写，已停止。")
+            finally: c.windll.oleaut32.VariantClear(c.byref(variant))
+
+    def _object(self,obj,slot,*args,optional=False):
+        ref=W.LPVOID()
+        _uia(obj,slot,*args,c.pointer(ref))
+        if ref: self.stack.callback(_uia,ref,2)
+        elif not optional: raise Halt("当前输入框不支持安全替换或清空。")
+        return ref
+
+    def belongs_to(self,anchor,pid):
+        # Chromium 等跨进程编辑框可能没有自己的 HWND。沿 UIA 树找到最近的
+        # 原生窗口，必须属于已激活的顶层窗口，不能仅凭应用名称或进程放行。
+        item=self.element
+        for depth in range(17):
+            hwnd=W.HWND()
+            _uia(item,36,c.pointer(hwnd))
+            if hwnd.value:
+                return G.IsWindow(hwnd.value) and G.GetAncestor(hwnd.value,2)==anchor
+            if depth==16: break
+            if depth==0:
+                if _uia_int(item,20)==pid: return True
+                walker=self._object(self.client,16)  # RawViewWalker
+            item=self._object(walker,3,item,optional=True)
+            if not item: break
+        return False
+
+    def verify(self):
+        # CurrentHasKeyboardFocus、CurrentIsEnabled、CurrentIsPassword。
+        guard(_uia_int(self.element,26) and _uia_int(self.element,28) and not _uia_int(self.element,35),
+              "输入框焦点已改变，或该控件已禁用、受保护。")
+
+    def set_value(self,text):
+        # ValuePattern.SetValue 直接作用于确认过的控件，无需先删除旧值。
+        alloc=c.windll.oleaut32.SysAllocString
+        alloc.restype=W.LPVOID
+        value=W.LPVOID(alloc(c.c_wchar_p(text)))
+        guard(value.value,"无法准备输入内容。")
+        try: _uia(self.value,3,value)
+        finally: c.windll.oleaut32.SysFreeString(value)
+
+    def select_all(self):
+        # 富文本框可能只实现 TextPattern。只选择当前编辑框内的文本范围。
+        _uia(self.document,16)
+
+    def verify_selection(self):
+        selection=self._object(self.text,5)
+        guard(_uia_int(selection,3)==1,"无法确认选区，已停止。")
+        selected=self._object(selection,4,c.c_int(0))
+        guard(_uia_int(selected,4,self._object(self.text,7)),"选区已改变，已停止。")
+        # 比较选区两端，空输入框不发退格键。
+        return bool(_uia_int(selected,5,c.c_int(0),selected,c.c_int(1)))
+
 _CLICK=("click","double","right")
 _POINTER=(*_CLICK,"move")
 
@@ -276,12 +381,14 @@ def check_flow(steps,start=0):
                 guard(type(s.get("require_seen",False)) is bool,label+"等待消失设置有误。")
         if op=="focus": guard(s["title"].strip(),label+"需要填写窗口标题。")
         if op in (*_CLICK,"focus","demo"): target=i
-        if op in ("keys","type","scroll"):
+        if op in TEXT_MODES or op in ("keys","scroll"):
             guard(target is not None,label+"前请先激活或点击目标窗口，避免操作到其他窗口。")
             for block in outer:
                 if block["before"]==target: block["uses_previous"]=True
             if op=="keys": parse_keys(s["value"])
-            elif op=="type": guard(0<len(s["value"])<=2000,label+"文字需为 1 至 2000 字。")
+            elif op in TEXT_MODES:
+                try: validate_text_step(s)
+                except ValueError as error: raise Halt(label+str(error)) from error
             else:
                 n=s["lines"]
                 guard(type(n) is int and 1<=abs(n)<=100,label+"请设置 1 至 100 格滚动。")
@@ -389,6 +496,51 @@ class Runner:
                 self.stop.wait(.025)
         finally:
             for key in reversed(held): win32api.keybd_event(key,0,C.KEYEVENTF_KEYUP,0)
+
+    def _replace_text(self,value):
+        guard("\0" not in value,"替换文字不能包含空字符。")
+        try: value.encode("utf-16-le")
+        except UnicodeError as error: raise Halt("替换文字包含无效字符。") from error
+        revision=self._revision
+
+        def confirm(typing=False):
+            self._alive()
+            guard(not self.paused.is_set(),"清空或替换过程中已暂停，请确认内容后重新运行。")
+            editor.verify()
+            self.check_anchor(typing)
+            guard(revision==self._revision and not self.paused.is_set(),
+                  "暂停后无法确认原输入框，已停止。")
+            if not editor.value:
+                guard(not any(u.GetAsyncKeyState(vk)&0x8000 for vk in (16,17,18,91,92)),
+                      "有辅助按键未松开，已停止。")
+
+        try:
+            with ExitStack() as stack:
+                editor=_FocusedEditor(stack,self.anchor,self.pid)
+                confirm()
+                if editor.value:
+                    editor.set_value(value)
+                    return
+                # 不在富文本回退路径发送可能提交表单、切换控件的 Enter 或 Tab。
+                guard(not any(ch in value for ch in "\r\n\t"),"当前输入框无法安全替换多行或带制表符的文字。")
+                editor.select_all()
+                self.stop.wait(.05)
+                confirm()
+                nonempty=editor.verify_selection()
+                confirm()
+                if value:
+                    # 首字符直接覆盖已确认的选区，避免先删除再输入中途失败。
+                    for i,ch in enumerate(value):
+                        if i: confirm(typing=True)
+                        unicode_char(ch)
+                        self.stop.wait(.006)
+                elif nonempty:
+                    events=(INPUT*2)(*(INPUT(1,DATA(key=KEY(8,0,f,0,0))) for f in (0,C.KEYEVENTF_KEYUP)))
+                    sent=u.SendInput(2,events,c.sizeof(INPUT))
+                    if sent==1: u.SendInput(1,c.byref(events[1]),c.sizeof(INPUT))
+                    guard(sent==2,"清空输入受阻，请检查窗口权限。")
+        except OSError as error:
+            raise Halt("无法确认或更新当前编辑框，请先点击可编辑的输入区域。") from error
 
     def _scan(self,path,area,threshold,checkpoint):
         locator=self.locator
@@ -624,14 +776,20 @@ class Runner:
             self.poll()
             guard(foreground(wins[0]),"无法激活该窗口。")
             self.set_anchor(wins[0])
-        elif op=="type":
+        elif op in TEXT_MODES:
+            try: mode=validate_text_step(s)
+            except ValueError as error: raise Halt(str(error)) from error
             self.check_anchor()
-            for ch in dates(s["value"]):
-                self.check_anchor(typing=True)
-                if ch=="\n": self.shortcut([13])
-                elif ch=="\t": self.shortcut([9])
-                elif ch!="\r": unicode_char(ch)
-                self.stop.wait(.006)
+            value="" if mode=="clear" else dates(s["value"])
+            if mode=="append":
+                for ch in value:
+                    self.check_anchor(typing=True)
+                    if ch=="\n": self.shortcut([13])
+                    elif ch=="\t": self.shortcut([9])
+                    elif ch!="\r": unicode_char(ch)
+                    self.stop.wait(.006)
+            else:
+                self._replace_text(value)
             self.check_anchor(typing=True)
             self.caption=G.GetWindowText(self.anchor)
         elif op=="keys": self.shortcut(parse_keys(s["value"]))

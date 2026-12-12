@@ -254,11 +254,29 @@ def _download_fields(p,data):
     return name,read
 
 def _text_fields(p,data):
-    label(p,"要输入的文字",13,SUB,True).pack(anchor='w',pady=(px(14),px(6)))
-    box=tk.Text(p,height=4,wrap='word',font=font(15),bd=0,highlightthickness=1,highlightbackground=EDGE,highlightcolor=SEA,bg=BG,fg=INK,padx=px(8),pady=px(6),undo=True)
-    box.pack(fill='x')
+    dialog=p.winfo_toplevel()
+    kind=tk.StringVar(master=p,value=data.get('kind','type'))
+    choices=tk.Frame(p,bg=BG,highlightthickness=1,highlightbackground=EDGE)
+    choices.pack(fill='x',pady=(px(13),px(6)))
+    buttons={}
+    for column,key in enumerate(TEXT_MODES):
+        choices.columnconfigure(column,weight=1,uniform='modes')
+        button=tk.Radiobutton(choices,text="追加输入" if key=='type' else KINDS[key],
+                              variable=kind,value=key,indicatoron=False,font=font(13,True),
+                              borderwidth=0,highlightthickness=0,relief='flat',offrelief='flat',
+                              cursor='hand2',bg=BG,selectcolor=SEA,activebackground=LIGHT,
+                              activeforeground=SEA,pady=px(6))
+        button.grid(row=0,column=column,sticky='ew',padx=px(2),pady=px(2))
+        buttons[key]=button
+    hint=label(p,"",12,SUB,wraplength=px(435))
+    hint.pack(fill='x')
+    fields=tk.Frame(p,bg='white')
+    footer=tk.Frame(p,bg='white',height=1)
+    footer.pack(fill='x')
+    box=tk.Text(fields,height=4,wrap='word',font=font(15),bd=0,highlightthickness=1,highlightbackground=EDGE,highlightcolor=SEA,bg=BG,fg=INK,padx=px(8),pady=px(6),undo=True)
+    box.pack(fill='x',pady=(px(8),0))
     box.insert('1.0',data.get('value',''))
-    row=tk.Frame(p,bg='white')
+    row=tk.Frame(fields,bg='white')
     row.pack(fill='x',pady=(px(12),px(6)))
     label(row,"插入日期",13,SUB,True).pack(side='left')
     formats=['YYYY-MM-DD','YYYYMMDD','YYYY/MM/DD']
@@ -269,13 +287,39 @@ def _text_fields(p,data):
         box.insert('insert','{'+key+suffix+'}')
         box.see('insert')
         box.focus_set()
-    grid=tk.Frame(p,bg='white')
+    grid=tk.Frame(fields,bg='white')
     grid.pack(fill='x')
     for i,k in enumerate(('今天','昨天','上周日','上周六','本月第一天','上月第一天','上月最后一天','近7天起')):
         if i<4: grid.columnconfigure(i,weight=1,uniform='date')
         btn(grid,k,lambda k=k:insert(k),small=True).grid(row=i//4,column=i%4,sticky='ew',padx=px(2),pady=px(2))
-    label(p,"先选格式再点日期，运行时自动替换。上周日、上周六指最近完整的周日至周六。近7天起为包含今天的 7 天起始日。",12,SUB,wraplength=px(430)).pack(anchor='w',pady=(px(6),0))
-    return box
+    label(fields,"先选格式再点日期，运行时自动替换。上周日、上周六指最近完整的周日至周六。近7天起为包含今天的 7 天起始日。",12,SUB,wraplength=px(430)).pack(anchor='w',pady=(px(6),0))
+    hints={'type':"在当前光标处输入。已选中的文字会被替换。",
+           'replace_text':"将替换目标输入框的全部内容。请先用临时内容测试。",
+           'clear_text':"将删除目标输入框的全部文字，无需填写内容。请先用临时内容测试。"}
+    def update(*args):
+        key=kind.get()
+        for op,button in buttons.items():
+            button.configure(fg="white" if op==key else INK,
+                             activebackground=SEA if op==key else LIGHT,
+                             activeforeground="white" if op==key else SEA)
+        hint.configure(text=hints[key],fg=SUB if key=='type' else '#A94515')
+        clear=key=='clear_text'
+        if clear: fields.pack_forget()
+        else: fields.pack(fill='x',before=footer)
+        if dialog.winfo_viewable():
+            dialog.update_idletasks()
+            height=dialog.winfo_reqheight()
+            top=min(dialog.winfo_y(),max(0,dialog.winfo_screenheight()-height-px(70)))
+            dialog.geometry(f"{dialog.winfo_width()}x{height}+{max(0,dialog.winfo_x())}+{top}")
+            (buttons[key] if clear else box).focus_set()
+    dialog.watch(kind,update)
+    update()
+    def read():
+        item={'kind':kind.get()}
+        if item['kind']!='clear_text': item['value']=box.get('1.0','end-1c')
+        validate_text_step(item)
+        return item
+    return (buttons['clear_text'] if kind.get()=='clear_text' else box),read
 
 def step_form(app,kind,original=None,picture=None):
     data=dict(original or {})
@@ -292,16 +336,17 @@ def step_form(app,kind,original=None,picture=None):
         'if_image':"找到图片时执行到对应的结束标记，超时未找到则跳过这组步骤。此步骤不会点击。",
         'delay':"等待后再继续。页面加载时间不稳定时，建议使用「等待图片出现」。",
         'keys':"按键会发给上一步点击或激活的窗口。可用 Ctrl+A、Tab、Enter 等。F11 暂停或继续，F12 停止。",
-        'type':"输入目标为上次点击或激活的窗口。文字明文保存，请勿填密码。",
+        'type':"先添加点击目标输入框的步骤。文字明文保存，请勿填密码。",
         'focus':"按窗口标题的一部分匹配。没有找到或找到多个窗口时停止运行。",
         'scroll':"请先激活窗口或点击目标，再把鼠标移到要滚动的区域。实际距离取决于应用和鼠标设置。",
         'repeat':"在本步和对应的结束标记之间放入要重复执行的步骤。",
         'download':"查找本次运行中新建或更新的文件，等大小稳定后继续。"
     }
-    note=notes.get(kind,"点击预览或拖动指针选点，方向键微调。等待操作无需选点。")
+    form_kind='type' if kind in TEXT_MODES else kind
+    note=notes.get(form_kind,"点击预览或拖动指针选点，方向键微调。等待操作无需选点。")
     if picture and original and any(original.get(k) for k in ('region','offset_x','offset_y')):
         note="已重截，恢复全窗查找。" + ("请重新确认鼠标落点。" if kind in _POINTER else note)
-    heading="图片步骤" if ispic and not conditional else KINDS[kind]
+    heading="图片步骤" if ispic and not conditional else KINDS[form_kind]
     w=Sheet(app,('编辑' if original else '添加')+' · '+heading,note,440)
     p=w.body
     namevar=tk.StringVar(value=data.get('name',''))
@@ -367,8 +412,8 @@ def step_form(app,kind,original=None,picture=None):
         summary.pack(side='left')
         if not conditional: w.watch(kindvar,describe)
         describe()
-    elif kind=='type':
-        focus=box=_text_fields(p,data)
+    elif kind in TEXT_MODES:
+        focus,read_text=_text_fields(p,dict(data,kind=kind))
     elif kind=='download':
         focus,read_download=_download_fields(p,data)
     elif kind=='scroll':
@@ -412,9 +457,8 @@ def step_form(app,kind,original=None,picture=None):
                     item['image']=new_id()+'.png'
                     image.save(template(item['image']))
                 else: item['image']=data["image"]
-            elif kind=='type':
-                item['value']=box.get('1.0','end-1c')
-                if not 0<len(item['value'])<=2000: raise Halt("请填写 1 至 2000 字。")
+            elif kind in TEXT_MODES:
+                item.update(read_text())
             elif kind=='keys':
                 item['value']=var.get().strip()
                 parse_keys(item['value'])
@@ -429,7 +473,7 @@ def step_form(app,kind,original=None,picture=None):
             w.finish(item)
         except (ValueError,Halt,OSError) as e: messagebox.showwarning('请检查',str(e),parent=w)
     w.buttons(ok,"保存修改" if original else "添加步骤",("重新截图",lambda:ok(True)) if ispic else None)
-    if kind!='type': w.bind('<Return>',lambda e:ok())
+    if kind not in TEXT_MODES: w.bind('<Return>',lambda e:ok())
     return w.show(focus)
 
 def schedule_form(app,f):

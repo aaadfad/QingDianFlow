@@ -109,6 +109,49 @@ class StudioTests(unittest.TestCase):
                          [('导入流程 ZIP',app.import_zip)])
         self.assertIn(('导出当前流程 ZIP',app.export_zip),entries)
 
+    def test_text_modes_roundtrip_and_legacy_package(self):
+        old=dict(kind='type',value='文字{今天}',name='测试输入')
+        self.f['steps']=[old]
+        package=self.root/'文字.zip'
+        transfer.export_flow(self.f,package)
+        with ZipFile(package) as z:
+            self.assertEqual(json.loads(z.read('flow.json'))['format'],1)
+        self.assertEqual(transfer.import_flow(package)['steps'],[old])
+        self.f['steps']+=[dict(kind='replace_text',value='{昨天}'),dict(kind='clear_text')]
+        transfer.export_flow(self.f,package)
+        with ZipFile(package) as z:
+            manifest=json.loads(z.read('flow.json'))
+            self.assertEqual(manifest['format'],2)
+            self.assertNotIn('value',manifest['steps'][-1])
+        imported=transfer.import_flow(package)
+        self.assertEqual(s.load(imported['id'])['steps'],self.f['steps'])
+        self.assertEqual([s.validate_text_step(st) for st in imported['steps']],['append','replace','clear'])
+        self.assertNotIn(old['value'],main.caption(old))
+        self.assertIn('清空后输入',main.caption(imported['steps'][1]))
+        self.assertIn('仅清空',main.caption(imported['steps'][2]))
+        for bad_version in (1,3):
+            with ZipFile(package,'w') as z:
+                z.writestr('flow.json',json.dumps(dict(manifest,format=bad_version)))
+            with self.assertRaises(ValueError): transfer.import_flow(package)
+
+    def test_text_mode_validation(self):
+        for invalid in [dict(kind='type',value=''),dict(kind='replace_text',value='\r\n'),
+                        dict(kind='replace_text',value='a'*2001),dict(kind='replace_text'),
+                        dict(kind='type',mode='delete',value='x'),dict(kind='clear_text',value='遗留内容')]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                s.validate_steps([invalid])
+        s.validate_steps([dict(kind='type',value='\n'),dict(kind='replace_text',value='文'*2000)])
+
+    def test_change_to_clear_does_not_change_approved_copy(self):
+        self.f['steps']=[dict(kind='type',value='保留')]
+        with patch.object(s,'register'):
+            s.change_schedule(self.f,dict(s.defaults(),enabled=True))
+        self.f['steps']=[dict(kind='clear_text')]
+        s.save(self.f)
+        loaded=s.load(self.f['id'])
+        self.assertTrue(s.pending_schedule(loaded))
+        self.assertEqual(s.scheduled_copy(loaded)['steps'],[dict(kind='type',value='保留')])
+
     def test_raw_json_is_not_a_flow_package(self):
         path=s.FLOWS/(self.f['id']+'.json')
         before=path.read_bytes()
