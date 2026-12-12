@@ -4,14 +4,13 @@ from pathlib import Path
 import win32api, win32security, win32con, win32event, winerror, pywintypes
 import copy
 
-# 两代编辑器的步骤类型不同，互不改写流程和任务。旧版可按需导入。
-LEGACY = Path(os.environ["LOCALAPPDATA"])/"QingDianFlow"
-HOME = Path(os.environ.get("QINGDIAN_DATA", LEGACY.with_name("QingDianFlow11")))
+# 补丁升级沿用 1.1 的用户目录和任务标识。
+HOME = Path(os.environ.get("QINGDIAN_DATA") or Path(os.environ["LOCALAPPDATA"])/"QingDianFlow11")
 FLOWS, IMAGES, LOGS = (HOME/x for x in ("flows","images","logs"))
 for folder in (FLOWS, IMAGES, LOGS):
     folder.mkdir(exist_ok=True, parents=True)
 APP = "轻点流程"
-VERSION = "1.1"
+VERSION = "1.1.1"
 DAYS = "一二三四五六日"
 KINDS = {"click":"单击图片","double":"双击图片","right":"右键图片","move":"移到图片","wait":"等待图片出现","gone":"等待图片消失",
          "delay":"等待时长","type":"输入文字","keys":"按键组合","focus":"激活窗口","demo":"打开练习窗口"}

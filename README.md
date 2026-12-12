@@ -6,7 +6,7 @@
 
 ## 第一次运行
 
-1. 下载 [Windows 64 位便携包](https://github.com/aaadfad/QingDianFlow/releases/download/v1.1/QingDianFlow-1.1-Windows-x64.zip)，完整解压。更新说明和文件校验值见 [1.1 发布页](https://github.com/aaadfad/QingDianFlow/releases/tag/v1.1)。
+1. 下载 [Windows 64 位便携包](https://github.com/aaadfad/QingDianFlow/releases/download/v1.1.1/QingDianFlow-1.1.1-Windows-x64.zip)，完整解压。更新说明和文件校验值见 [1.1.1 发布页](https://github.com/aaadfad/QingDianFlow/releases/tag/v1.1.1)。
 2. 保留 `_internal` 文件夹，双击 `轻点流程.exe`。无需单独安装 Python。
 3. 打开“入门练习”，点击“运行流程”。程序会在本地练习板上点击按钮，再检查成功提示。
 
@@ -26,11 +26,11 @@
 
 查看[快速上手](源码/快速上手.txt)了解条件、循环、日期格式及导入导出。
 
-## 从 1.0 升级
+## 升级和换电脑
 
-在流程标题旁的“…”中选择“导入 1.0 流程”。导入会创建副本，旧版定时仍然有效。切换到 1.1 定时前，先在 1.0 关闭对应计划。
+从 1.1 升级到 1.1.1 时，关闭编辑器，将新版放到原程序目录。保持 `轻点流程.exe` 路径不变，即可继续使用已设置的定时任务。
 
-1.1 将流程、截图和运行记录保存在 `%LOCALAPPDATA%\QingDianFlow11`。流程包包含明文输入、窗口信息和截图，分享前请检查隐私。调试会实际操作鼠标和键盘，请先确认目标窗口、账号和步骤。
+流程、截图和运行记录默认保存在当前 Windows 账户的 `%LOCALAPPDATA%\QingDianFlow11`。换电脑时，在流程标题旁的“…”中选择“导出当前流程 ZIP”，再到新电脑选择“导入流程 ZIP”。流程包包含明文输入、窗口信息和截图，不含定时和日志。分享前请检查隐私。调试会实际操作鼠标和键盘，请先确认目标窗口、账号和步骤。
 
 ## 从源码运行
 

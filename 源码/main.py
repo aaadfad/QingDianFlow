@@ -51,12 +51,12 @@ def short(text,width,size=14,b=False):
         else:hi=mid-1
     return text[:lo]+'…'
 def open_help(app):
-    d=Sheet(app,"使用说明","轻点流程  1.1    /    本地运行",480)
+    d=Sheet(app,"使用说明",f"{APP}  {VERSION}    /    本地运行",480)
     for title,t in [
         ("1   试一次","选「入门练习」并运行。练习板会在本地打开。F11 暂停或继续，按住 F12 可停止。"),
         ("2   添加与编辑","切到目标窗口按 F8 框选按钮。单击选中，双击编辑，放大镜只查找不点击。选中一行后，新步骤会插入该行下方。Ctrl+Z 撤销步骤修改。"),
         ("3   条件、循环与调试","从「添加操作」创建条件或循环，选中起始行后添加内部步骤，选结束行在块外添加。调试也会实际操作，逐步运行时按 F11 继续。"),
-        ("4   定时","需要用户已登录、桌面解锁、目标程序可用。定时仅执行确认版本，编辑后请确认更新。原版定时仍独立有效，请勿重复设置。"),
+        ("4   定时","定时设置只对当前流程生效。执行时需要用户已登录、桌面解锁、目标程序可用。修改步骤后，请点击「确认更新」或重新保存定时设置。"),
         ("5   备份与导入","流程标题旁的「…」可导入或导出流程。包内含明文输入、路径和截图，不含定时和日志。请勿记录密码。导入后先逐步检查。")]:
         label(d.body,title,14,SEA,True).pack(anchor='w',pady=(px(10),px(3)))
         label(d.body,t,13,INK,wraplength=px(470)).pack(anchor='w')
@@ -143,14 +143,11 @@ class Studio(tk.Tk):
             try: self.flows.append(load(path.stem))
             except Exception: bad+=1
         self.flows.sort(key=lambda f:f.get('created',0),reverse=True)
-        first_open=not self.flows
-        if first_open:
+        if not self.flows:
             f=example()
             save(f)
             self.flows=[f]
         self.select(0)
-        if first_open and not os.environ.get('QINGDIAN_DATA') and (LEGACY/'flows').is_dir():
-            self.bar_status="已有 1.0 流程？点击标题旁的「…」可导入。原版定时仍独立有效。"
         if bad: self.after(300,lambda:messagebox.showwarning('数据异常',f'{bad} 个流程文件无法读取，已保留原文件。',parent=self))
     @property
     def flow(self): return self.flows[self.index]
@@ -304,7 +301,7 @@ class Studio(tk.Tk):
         ca.create_rectangle(0,0,px(215),px(h+1),width=0,fill=NAVY)
         ca.create_image(px(36),px(41),image=self.logoimg)
         txt(ca,64,32,"轻点流程",19,"white",True)
-        txt(ca,65,55,"桌面自动化   /   1.1",11,"#ABC0DE")
+        txt(ca,65,55,f"桌面自动化   /   {VERSION}",11,"#ABC0DE")
         self.button(17,87,181,40,'新建流程','plus',self.create,'dark','Ctrl + N')
         txt(ca,20,157,"我的流程",13,"#A8BAD6",True)
         txt(ca,193,157,str(len(self.flows)),13,"#A8BAD6",False,'e')
@@ -520,7 +517,7 @@ class Studio(tk.Tk):
             self.select(0)
         self.menu_at([("复制流程（不含定时）",duplicate),("新建入门练习",lambda:self.add_flow(example())),
                       ("",None),("导出当前流程 ZIP",self.export_zip),("导入流程 ZIP",self.import_zip),
-                      ("导入 1.0 流程",self.import_legacy),("清理闲置截图",self.clean_images),("",None),("删除流程",remove)])
+                      ("清理闲置截图",self.clean_images),("",None),("删除流程",remove)])
     def export_zip(self):
         from tkinter import filedialog
         from transfer import export_flow
@@ -542,26 +539,6 @@ class Studio(tk.Tk):
         from transfer import import_flow
         path=filedialog.askopenfilename(parent=self,title="导入轻点流程包",filetypes=[("流程包","*.zip")])
         if path:self.imported(import_flow(path))
-    def import_legacy(self):
-        from transfer import import_flow
-        entries=[]
-        for p in (LEGACY/'flows').glob('*.json'):
-            try:
-                if p.is_symlink() or p.stat().st_size>4194304:continue
-                obj=json.loads(p.read_text(encoding='utf-8-sig'))
-                text=obj["name"]+f"  ·  {len(obj['steps'])} 步"
-                if obj["schedule"]["enabled"]: text+="  ·  原版已启用定时"
-                entries.append((text,p))
-            except (OSError,ValueError,KeyError,TypeError):continue
-        if not entries:raise Halt("本机没有找到可导入的 1.0 流程。")
-        d=Sheet(self,"导入 1.0 流程","创建新副本，原版定时不会关闭。请勿重复启用相同任务。",425)
-        box=tk.Listbox(d.body,font=font(14),bg=BG,fg=INK,selectbackground=SEA,bd=0,height=min(10,len(entries)),exportselection=False)
-        box.pack(fill='x',pady=px(12))
-        for name,_ in entries:box.insert("end",name)
-        box.selection_set(0)
-        d.buttons(lambda:d.finish(entries[box.curselection()[0]][1]) if box.curselection() else None,'导入')
-        path=d.show(box)
-        if path:self.imported(import_flow(path,legacy=True))
     def clean_images(self):
         lock=mutex("run")
         if not lock:raise Halt("已有流程在运行，结束后再清理截图。")

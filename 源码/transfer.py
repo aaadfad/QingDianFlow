@@ -39,7 +39,9 @@ def export_flow(flow,dest):
         os.replace(tmp,dest)
     finally: tmp.unlink(missing_ok=True)
 
-def _install(raw,open_image):
+def _install(archive):
+    with archive.open('flow.json') as f:
+        raw=f.read(MAX_MANIFEST+1)
     if len(raw)>MAX_MANIFEST:raise ValueError("流程文件过大。")
     obj=json.loads(raw.decode('utf-8-sig'))
     if obj.get('format',1)!=1:raise ValueError("无法识别的流程包版本。")
@@ -55,7 +57,7 @@ def _install(raw,open_image):
         total=len(raw)
         for old in refs:
             target=template(new_id()+'.png')
-            with open_image(old) as source,target.open("xb") as dest:
+            with archive.open('images/'+old) as source,target.open("xb") as dest:
                 created.append(target)
                 size=0
                 while chunk:=source.read(65536):
@@ -74,22 +76,14 @@ def _install(raw,open_image):
         for p in created:p.unlink(missing_ok=True)
         raise
 
-def import_flow(path,legacy=False):
+def import_flow(path):
     path=Path(path)
     try:
-        if legacy:
-            images=(path.parent.parent/"images").resolve()
-            def read_image(name):
-                p=(images/name).resolve()
-                if p.parent!=images:raise ValueError("原图路径无效。")
-                return p.open("rb")
-            with path.open('rb') as f:return _install(f.read(MAX_MANIFEST+1),read_image)
         if path.stat().st_size>MAX_PACKAGE+2*1024*1024:raise ValueError("流程包体积过大。")
         with ZipFile(path) as z:
             if len(z.filelist)>MAX_IMAGES+1 or len(set(z.namelist()))!=len(z.filelist):
                 raise ValueError("流程包内容异常。")
-            with z.open('flow.json') as f:
-                return _install(f.read(MAX_MANIFEST+1),lambda name:z.open('images/'+name))
+            return _install(z)
     except (OSError,KeyError,TypeError,ValueError,AttributeError,OverflowError,BadZipFile,
             RuntimeError,RecursionError,Image.DecompressionBombError) as e:
         raise ValueError("导入失败，请检查流程包和截图是否完整。\n"+str(e)[:150]) from e

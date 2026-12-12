@@ -101,13 +101,32 @@ class StudioTests(unittest.TestCase):
         self.assertNotEqual(imported['steps'][0]['image'],'one.png')
         self.assertTrue(s.template(imported['steps'][0]['image']).is_file())
 
-    def test_legacy_no_overwrite(self):
+    def test_only_zip_import_in_flow_menu(self):
+        app=Mock()
+        main.Studio.menu_flow(app)
+        entries=app.menu_at.call_args.args[0]
+        self.assertEqual([(name,fn) for name,fn in entries if name.startswith('导入')],
+                         [('导入流程 ZIP',app.import_zip)])
+        self.assertIn(('导出当前流程 ZIP',app.export_zip),entries)
+
+    def test_raw_json_is_not_a_flow_package(self):
         path=s.FLOWS/(self.f['id']+'.json')
         before=path.read_bytes()
-        f=transfer.import_flow(path,legacy=True)
-        self.assertNotEqual(f["id"],self.f["id"])
+        with self.assertRaises(ValueError):transfer.import_flow(path)
         self.assertEqual(path.read_bytes(),before)
-        self.assertFalse(f["schedule"]["enabled"])
+        self.assertEqual(list(s.FLOWS.iterdir()),[path])
+
+    def test_existing_flow_opens_without_rewriting(self):
+        path=s.FLOWS/(self.f['id']+'.json')
+        before=path.read_bytes()
+        app=SimpleNamespace(flows=[],select=Mock())
+        with patch.object(main,'save') as save,patch.object(main,'example') as example:
+            main.Studio.configure_data(app)
+            save.assert_not_called()
+            example.assert_not_called()
+        app.select.assert_called_once_with(0)
+        self.assertEqual(app.flows,[self.f])
+        self.assertEqual(path.read_bytes(),before)
 
     def test_bad_package_no_residue(self):
         path=self.root/'错误.zip'
