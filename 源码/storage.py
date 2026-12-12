@@ -10,7 +10,7 @@ FLOWS, IMAGES, LOGS = (HOME/x for x in ("flows","images","logs"))
 for folder in (FLOWS, IMAGES, LOGS):
     folder.mkdir(exist_ok=True, parents=True)
 APP = "轻点流程"
-VERSION = "1.4"
+VERSION = "1.4.1"
 MIN_SCORE = .50
 DEFAULT_SCORE = .93
 DAYS = "一二三四五六日"

@@ -141,6 +141,8 @@ class Studio(tk.Tk):
         self.c.bind('<Button-3>',self.right)
         self.c.bind('<MouseWheel>',self.wheel)
         self.bind('<FocusOut>',self.focus_out)
+        self.bind('<Unmap>',lambda e:self.dismiss_menu() if e.widget is self else None,add='+')
+        self.bind('<ButtonPress-1>',lambda e:self.dismiss_menu(),add='+')
         self.bind('<Escape>',self.escape)
         # 快捷键只属于画布和主窗口。在文字、搜索和数字框内保留原生编辑行为。
         for key,cmd in [('<Control-n>',self.create),('<Control-Return>',self.start),
@@ -176,6 +178,7 @@ class Studio(tk.Tk):
     @property
     def flow(self): return self.flows[self.index]
     def shutdown(self):
+        self.dismiss_menu()
         if self.busy:
             self.session.end.set()
             return
@@ -186,7 +189,7 @@ class Studio(tk.Tk):
         measure_font.cache_clear()
         self.destroy()
     def capture_hotkey(self):
-        if self.busy or self.locked or self.grab_current() or self.drag.source is not None:return
+        if self.menu or self.busy or self.locked or self.grab_current() or self.drag.source is not None:return
         free=mutex('run')
         if free:
             win32api.CloseHandle(free)
@@ -287,6 +290,9 @@ class Studio(tk.Tk):
         return self.drag.cancel()
 
     def escape(self,e):
+        if self.menu:
+            self.dismiss_menu()
+            return 'break'
         if self.cancel_drag():return 'break'
         if e.widget in (self,self.c):self.with_saved(lambda:self.choose(-1))
         else:self.c.focus_set()
@@ -302,6 +308,9 @@ class Studio(tk.Tk):
         self.refresh()
 
     def press(self,e):
+        if self.menu:
+            self.dismiss_menu()
+            return 'break'
         self.c.focus_set()
         self.cancel_drag()
         self.pressed=self.hit(e)
@@ -622,7 +631,13 @@ class Studio(tk.Tk):
             save(f)
             self.flows[self.index]=f
             self.refresh()
+    def dismiss_menu(self):
+        menu,self.menu=self.menu,None
+        if menu is not None:
+            menu.destroy()
+
     def menu_at(self,choices):
+        self.dismiss_menu()
         m=tk.Toplevel(self,bg=PAPER,highlightcolor=EDGE,highlightbackground=EDGE,highlightthickness=1)
         self.menu=m
         opened_flow=self.flow
@@ -630,11 +645,13 @@ class Studio(tk.Tk):
         m.overrideredirect(True)
         m.transient(self)
         def close(fn=None):
-            if not m.winfo_exists():return
-            m.destroy()
+            if self.menu is not m:return
+            self.dismiss_menu()
             if fn:self.after_idle(lambda:self.protected(fn) if self.flow is opened_flow else None)
-        def outside(event):
-            if event.widget is m:close()
+        def check_focus():
+            if self.menu is not m:return
+            focus=m.focus_displayof()
+            if focus is None or focus.winfo_toplevel() is not m:close()
         for text,fn in choices:
             if not fn:
                 tk.Frame(m,height=1,bg=EDGE).pack(fill='x',padx=px(8),pady=px(4))
@@ -653,14 +670,15 @@ class Studio(tk.Tk):
         y=max(self.winfo_rooty(),min(y,self.winfo_rooty()+self.winfo_height()-height-px(8)))
         m.geometry(f'{width}x{height}+0+0')
         m.bind('<Escape>',lambda e:close())
-        m.bind('<ButtonPress-1>',outside)
+        m.protocol('WM_DELETE_WINDOW',close)
         m.bind('<ButtonPress-3>',lambda e:close())
-        m.bind('<FocusOut>',lambda e:m.after_idle(lambda:close() if m.winfo_exists() and m.focus_displayof() is None else None))
+        # 菜单不能独占输入，否则退到主窗口后面时会拦截标题栏关闭操作。
+        m.bind('<FocusOut>',lambda e:self.after_idle(check_focus))
         m.deiconify()
         m.update_idletasks()
         engine.G.SetWindowPos(engine.G.GetAncestor(m.winfo_id(),2),0,x,y,width,height,engine.C.SWP_SHOWWINDOW)
-        m.grab_set()
         m.focus_force()
+        self.after_idle(check_focus)
     def menu_flow(self):
         def duplicate():
             name=name_form(self,self.flow['name']+" 副本","复制流程")

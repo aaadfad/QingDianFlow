@@ -51,6 +51,58 @@ class WorkflowDragTests(unittest.TestCase):
     def event(self, x, y):
         return SimpleNamespace(x=px(x), y=px(y), widget=self.app.c)
 
+    def prepare_menu(self):
+        # 不显示窗口或切换系统焦点，保留真实菜单、按钮和 Tk 事件队列。
+        for method in ('deiconify', 'focus_force'):
+            self.enterContext(patch.object(main.tk.Toplevel, method))
+        self.enterContext(patch.object(main.engine.G, 'SetWindowPos'))
+        self.enterContext(patch.object(main.engine.G, 'GetAncestor', return_value=0))
+        self.enterContext(patch.object(main.tk.Toplevel, 'focus_displayof',
+                                       side_effect=lambda:self.app.menu))
+
+    def test_menu_releases_on_focus_return_and_never_grabs_input(self):
+        self.prepare_menu()
+        a = self.app
+        for show in (a.menu_flow, a.debug_menu, lambda:a.step_menu(1)):
+            show()
+            menu = a.menu
+            a.update_idletasks()
+            self.assertIsNone(a.grab_current())
+            self.assertIs(a.menu, menu)
+            with patch.object(menu, 'focus_displayof', return_value=a.c):
+                menu.event_generate('<FocusOut>')
+                a.update_idletasks()
+            self.assertIsNone(a.menu)
+            self.assertFalse(menu.winfo_exists())
+
+    def test_menu_shutdown_keeps_unsaved_draft_on_cancel(self):
+        self.prepare_menu()
+        a = self.app
+        a.choose(1)
+        self.paint()
+        a.inspector.fields['seconds'].set('7')
+        a.menu_flow()
+        with patch.object(main.messagebox, 'askyesnocancel', return_value=None):
+            a.shutdown()
+        self.assertIsNone(a.menu)
+        self.assertTrue(a.inspector.dirty())
+        self.assertTrue(a.winfo_exists())
+
+    def test_menu_replacement_escape_and_action(self):
+        self.prepare_menu()
+        a = self.app
+        called = []
+        a.menu_flow()
+        old = a.menu
+        a.debug_menu()
+        self.assertFalse(old.winfo_exists())
+        self.assertEqual(a.escape(self.event(1,1)), 'break')
+        self.assertIsNone(a.menu)
+        a.menu_at([('test', lambda:called.append(a.menu))])
+        a.menu.winfo_children()[0].invoke()
+        a.update_idletasks()
+        self.assertEqual(called, [None])
+
     def source(self, key):
         tag = ('step', key) if isinstance(key, int) else ('library', key)
         area = next(h for h in self.app.hotspots if h.tag == tag)

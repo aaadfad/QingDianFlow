@@ -4,7 +4,7 @@
 
 ![轻点流程 1.4 拖入等待步骤和编辑图片属性](轻点流程1.4-界面预览.jpg)
 
-1.4 支持拖拽编排。左侧搜索操作，中间拖动步骤，选中卡片后在右侧修改属性。沿用原有的本机数据目录、流程格式和执行引擎，没有增加运行依赖。
+1.4.1 修复了弹出菜单被主窗口遮住后，点击右上角 × 无法退出的问题。流程、步骤和调试菜单在焦点移出时自动收起。沿用原有的本机数据目录、流程格式和执行引擎。
 
 ## 拖动步骤
 
@@ -15,7 +15,7 @@
 
 ## 第一次运行
 
-1. 下载 [Windows 64 位便携包](https://github.com/aaadfad/QingDianFlow/releases/download/v1.4/QingDianFlow-1.4-Windows-x64.zip)，完整解压。更新说明和文件校验值见 [1.4 发布页](https://github.com/aaadfad/QingDianFlow/releases/tag/v1.4)。
+1. 下载 [Windows 64 位便携包](https://github.com/aaadfad/QingDianFlow/releases/download/v1.4.1/QingDianFlow-1.4.1-Windows-x64.zip)，完整解压。更新说明和文件校验值见 [1.4.1 发布页](https://github.com/aaadfad/QingDianFlow/releases/tag/v1.4.1)。
 2. 保留 `_internal` 文件夹，双击 `轻点流程.exe`。无需单独安装 Python。
 3. 在“我的流程”中选择“入门练习”，点击“运行流程”。程序会在本地练习板上点击按钮，再检查成功提示。
 

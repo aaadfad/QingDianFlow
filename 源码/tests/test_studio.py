@@ -193,7 +193,7 @@ class StudioTests(unittest.TestCase):
         launch=Mock()
         drag=Mock()
         drag.release.return_value=False
-        fake=SimpleNamespace(pressed=None,hit=lambda e:e,protected=lambda fn:fn(),hide_tip=lambda:None,tint=Mock(),
+        fake=SimpleNamespace(menu=None,pressed=None,hit=lambda e:e,protected=lambda fn:fn(),hide_tip=lambda:None,tint=Mock(),
                              c=Mock(),drag=drag,step=-1,cancel_drag=Mock(),with_saved=lambda fn:fn(),toggle_inspector=Mock())
         button=SimpleNamespace(command=launch,tag='')
         main.Studio.press(fake,SimpleNamespace(tag=('step',0)))
