@@ -10,7 +10,7 @@ FLOWS, IMAGES, LOGS = (HOME/x for x in ("flows","images","logs"))
 for folder in (FLOWS, IMAGES, LOGS):
     folder.mkdir(exist_ok=True, parents=True)
 APP = "轻点流程"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 MIN_SCORE = .50
 DEFAULT_SCORE = .93
 DAYS = "一二三四五六日"
@@ -142,12 +142,16 @@ def template(name):
     p=IMAGES/name
     if p.resolve().parent!=IMAGES.resolve(): raise ValueError("截图路径无效")
     return p
-def log(key,line):
-    p=LOGS/(checkid(key)+".log")
+def log_writer(name):
+    """运行、界面和启动记录分别只留当前文件与上一份。"""
+    if name not in ("interface","startup"): checkid(name)
+    p=LOGS/(name+".log")
     if p.exists() and p.stat().st_size>512000:
         try: os.replace(p,p.with_suffix(".prev.log"))
         except OSError: pass
-    with p.open("a",encoding="utf-8") as out:
+    return p.open("a",encoding="utf-8")
+def log(key,line):
+    with log_writer(checkid(key)) as out:
         out.write(dt.datetime.now().strftime("%m-%d %H:%M:%S")+"   "+line.replace("\n"," ")[:300]+"\n")
 def log_stamp(key):
     try:

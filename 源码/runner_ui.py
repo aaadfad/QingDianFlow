@@ -3,6 +3,7 @@ from design import *
 from engine import G,C,DEMO,Runner,check_flow,Cancelled,Halt,unlocked,u
 from storage import *
 from tkinter import messagebox
+from contextlib import suppress
 import threading,queue,traceback
 
 def example():
@@ -33,6 +34,10 @@ class Board(tk.Toplevel):
         self.done=bool(n)
         self.target.config(image=self.images[n])
         self.state_text.config(text="已完成一次点击，可重置后再练习。" if n else "也可以按 F8，自己截图添加这个按钮。",fg=SEA if n else SUB)
+    def destroy(self):
+        if getattr(self.master,"board",None) is self: self.master.board=None
+        self.images=[]
+        super().destroy()
 
 def practice(app,reset=True):
     b=getattr(app,"board",None)
@@ -103,12 +108,17 @@ class Hotkeys:
     def close(self):
         if self.closed:return
         self.closed=True
-        if self.hwnd:
-            for vk in self.keys:
-                try:G.UnregisterHotKey(self.hwnd,vk)
-                except pywintypes.error:pass
-            G.DestroyWindow(self.hwnd)
-        if self.atom:G.UnregisterClass(self.atom,self.instance)
+        hwnd,atom=self.hwnd,self.atom
+        self.hwnd=self.atom=None
+        keys=tuple(self.keys)
+        self.keys.clear()
+        self.pending.clear()
+        if hwnd:
+            for vk in keys:
+                with suppress(pywintypes.error): G.UnregisterHotKey(hwnd,vk)
+            with suppress(pywintypes.error): G.DestroyWindow(hwnd)
+        if atom:
+            with suppress(pywintypes.error): G.UnregisterClass(atom,self.instance)
 
 class Session:
     def __init__(self,app,f,probe=False,scheduled=False,done=None,countdown=None,start=0,step_mode=False):
@@ -125,6 +135,8 @@ class Session:
         self.handle=mutex('run')
         self.busy=False
         self.hotkeys=None
+        self.engine=self.strip=None
+        timer=None
         self.log_error=False
         self.last_status="正在启动…"
         self.f11_down=False
@@ -152,14 +164,26 @@ class Session:
             self.countdown=countdown if countdown is not None else (1 if probe else 5 if scheduled else 3)
             self.busy=True
             self.hotkeys=Hotkeys({0x7a:self.toggle_pause,0x7b:self.end.set})
-            self.app.after(40,self.tick)
+            timer=self.app.after(40,self.tick)
             threading.Thread(target=self.work,daemon=True).start()
         except Exception:
-            self.busy=False
-            if self.hotkeys:self.hotkeys.close()
-            if hasattr(self,'strip'):self.strip.destroy()
-            win32api.CloseHandle(self.handle)
+            if timer is not None:
+                with suppress(tk.TclError): app.after_cancel(timer)
+            if self.engine: self.engine.close()
+            self.close_strip()
+            self.release()
             raise
+    def close_strip(self):
+        self.busy=False
+        if self.hotkeys: self.hotkeys.close()
+        self.hotkeys=None
+        if self.strip:
+            with suppress(tk.TclError): self.strip.destroy()
+        self.strip=self.msg=self.pause_label=None
+    def release(self):
+        handle,self.handle=self.handle,None
+        self.app=self.done=self.f=None
+        if handle: win32api.CloseHandle(handle)
     def toggle_pause(self):
         if not self.busy or self.end.is_set():return
         if self.paused.is_set(): self.paused.clear()
@@ -199,9 +223,10 @@ class Session:
                     step=self.f['steps'][idx]
                     name=step.get("name") or KINDS[step["kind"]]
                     if not result.startswith(f'第 {idx+1} 步'):result=f"第 {idx+1} 步 · {name}\n"+result
-                self.engine.locator=None
                 if not self.record(result) and not code:result+=" 记录未能保存。"
-            finally:self.events.put(('done',(code,result)))
+            finally:
+                try:self.engine.close()
+                finally:self.events.put(('done',(code,result)))
     def tick(self):
         if not self.busy: return
         self.hotkeys.dispatch_pending()
@@ -218,14 +243,14 @@ class Session:
                 finally:arg.set()
             elif kind=='status': self.last_status=arg
             elif kind=='done':
-                self.busy=False
-                self.hotkeys.close()
-                self.strip.destroy()
                 code,result=arg
                 show=self.probe and not code
                 try:
+                    self.close_strip()
                     if show:flash(self.app,self.engine.pos,self.engine.probe_point)
-                finally:self.app.after(1320 if show else 280,lambda:self.finish(code,result))
+                finally:
+                    try:self.app.after(1320 if show else 280,lambda:self.finish(code,result))
+                    except tk.TclError:self.release()
                 return
         paused=self.paused.is_set()
         if getattr(self,'was_paused',None)!=paused:
@@ -238,15 +263,18 @@ class Session:
             self.msg.configure(text=message)
         self.app.after(45,self.tick)
     def finish(self,code,result):
-        win32api.CloseHandle(self.handle)
-        if not self.probe and any(s['kind']=='demo' for s in self.f['steps']):
-            if hasattr(self.app,'board') and self.app.board.winfo_exists(): self.app.board.destroy()
+        app,done=self.app,self.done
+        if app is None:return
+        close_board=not self.probe and any(s['kind']=='demo' for s in self.f['steps'])
+        self.release()
+        board=getattr(app,'board',None)
+        if close_board and board and board.winfo_exists(): board.destroy()
         if self.scheduled:
-            self.app.exitcode=code
-            self.app.destroy()
+            app.exitcode=code
+            app.destroy()
             return
-        self.app.deiconify()
-        if self.original_state=='zoomed': self.app.state('zoomed')
-        self.app.lift()
-        self.app.focus_force()
-        if self.done: self.done(code,result)
+        app.deiconify()
+        if self.original_state=='zoomed': app.state('zoomed')
+        app.lift()
+        app.focus_force()
+        if done: done(code,result)

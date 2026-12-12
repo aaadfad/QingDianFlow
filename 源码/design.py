@@ -109,6 +109,12 @@ def ico(c,key,x,y,color=SEA,n=18):
         circle(12,12,9);path((7,12),(11,16),(17,9))
     elif key=='logs':
         for yy in (6,12,18):path((4,yy),(5,yy));path((9,yy),(20,yy))
+    elif key=='storage':
+        pen=dict(outline=color,width=max(1,px(n*.08)))
+        c.create_oval(*pt(3,3),*pt(21,10),**pen)
+        for xx in (3,21):path((xx,6.5),(xx,17.5))
+        for yy in (12,17.5):
+            c.create_arc(*pt(3,yy-3.5),*pt(21,yy+3.5),start=180,extent=180,style='arc',**pen)
     elif key=='help':circle(12,12,10);txt(c,x,y,"?",13,color,True,"center")
     elif key=='close':path((5,5),(19,19));path((5,19),(19,5))
     elif key=='copy':path((8,8),(21,8),(21,21),(8,21),(8,8));path((4,16),(3,16),(3,3),(16,3),(16,4))

@@ -1,5 +1,5 @@
 """轻点流程，Windows 桌面编辑器。界面和定时任务共用同一个执行器。"""
-import os,sys,ctypes,traceback,copy,queue,time
+import os,sys,ctypes,traceback,copy,time
 from pathlib import Path
 if sys.stdout is None: sys.stdout=open(os.devnull,'w',encoding='utf-8')
 if sys.stderr is None: sys.stderr=open(os.devnull,'w',encoding='utf-8')
@@ -137,6 +137,7 @@ class Studio(tk.Tk):
             self.bar_status="F8 已被占用，请用「截图添加」按钮。"
         if self.hotkeys.keys:self.after(90,self.process_capture)
         self.after(2300,self.watch)
+        self.after(1100,self.startup_cleanup)
     def process_capture(self):
         self.hotkeys.dispatch_pending()
         if not self.hotkeys.closed:self.after(90,self.process_capture)
@@ -308,7 +309,7 @@ class Studio(tk.Tk):
         self.button(17,87,181,40,'新建流程','plus',self.create,'dark','Ctrl + N')
         txt(ca,20,157,"我的流程",13,"#A8BAD6",True)
         txt(ca,193,157,str(len(self.flows)),13,"#A8BAD6",False,'e')
-        self.max_left=max(1,(h-333)//63)
+        self.max_left=max(1,(h-365)//63)
         self.left_offset=max(0,min(len(self.flows)-self.max_left,self.left_offset))
         for i in range(self.left_offset,min(self.left_offset+self.max_left,len(self.flows))):
             f=self.flows[i];on=i==self.index;y=180+(i-self.left_offset)*63
@@ -321,9 +322,11 @@ class Studio(tk.Tk):
             txt(ca,50,y+39,short(sub,146,12),12,'#B0C4DF')
             self.area(12,y,191,55,lambda i=i:self.select(i),f['name'] if len(f['name'])>9 else '')
         if len(self.flows)>self.max_left:
-            txt(ca,20,h-135,"滚轮查看更多流程",12,'#B0C4DF')
-        line(ca,17,h-114,198,h-114,'#2D4161')
-        for text,icon,y,fn in [('练习板','demo',h-81,lambda:practice(self)),('使用说明','help',h-38,lambda:open_help(self))]:
+            txt(ca,20,h-167,"滚轮查看更多流程",12,'#B0C4DF')
+        line(ca,17,h-146,198,h-146,'#2D4161')
+        for text,icon,y,fn in [('练习板','demo',h-116,lambda:practice(self)),
+                               ('存储与清理','storage',h-76,self.storage_settings),
+                               ('使用说明','help',h-36,lambda:open_help(self))]:
             ico(ca,icon,32,y,'#9DB8E0',18);txt(ca,53,y,text,14,'#E4EDFD')
             self.area(16,y-17,180,36,fn)
         left=243;right=w-28
@@ -521,7 +524,7 @@ class Studio(tk.Tk):
             self.select(0)
         self.menu_at([("复制流程（不含定时）",duplicate),("新建入门练习",lambda:self.add_flow(example())),
                       ("",None),("导出当前流程 ZIP",self.export_zip),("导入流程 ZIP",self.import_zip),
-                      ("清理闲置截图",self.clean_images),("",None),("删除流程",remove)])
+                      ("",None),("删除流程",remove)])
     def export_zip(self):
         from tkinter import filedialog
         from transfer import export_flow
@@ -543,34 +546,54 @@ class Studio(tk.Tk):
         from transfer import import_flow
         path=filedialog.askopenfilename(parent=self,title="导入轻点流程包",filetypes=[("流程包","*.zip")])
         if path:self.imported(import_flow(path))
-    def clean_images(self):
+    def storage_settings(self):
+        from cleanup_ui import settings_form
+        import maintenance as m
+        def scan(days):
+            return m.scan(self.flows,self.history,days)
+        def save_options(cfg):
+            # 新开启或更改周期后重新计时，避免下次打开立即删文件。
+            old=m.load_settings()
+            changed=any(old[k]!=cfg[k] for k in ("enabled","keep_days","interval_days"))
+            last=time.time() if changed or not old["last_run"] else old["last_run"]
+            m.save_settings(dict(cfg,last_run=last))
+        settings_form(self,scan,self.remove_files,save_options)
+
+    def remove_files(self,report,keys):
+        import maintenance as m
+        # 只在确认后占用运行锁，预览期间不影响定时任务。
         lock=mutex("run")
-        if not lock:raise Halt("已有流程在运行，结束后再清理截图。")
-        try:self._clean_images()
-        finally:win32api.CloseHandle(lock)
-    def _clean_images(self):
-        from transfer import image_names
-        used=set()
-        for f in self.flows:
-            used.update(image_names(f['steps']))
-            used.update(image_names(f['schedule'].get('approved',[])))
-        for p in FLOWS.iterdir():
-            if p.suffix.lower()!='.json':continue
-            try:f=load(p.stem)
-            except Exception:raise Halt('存在无法读取的流程，已取消清理。')
-            used.update(image_names(f['steps']))
-            used.update(image_names(f['schedule'].get('approved',[])))
-        for steps,_ in self.history:used.update(image_names(steps))
-        items=[p for p in IMAGES.glob('*.png') if re.fullmatch('[0-9a-f]{32}\\.png',p.name)
-               and p.name not in used and not p.is_symlink() and p.is_file()]
-        if not items:
-            self.set_status('暂无可清理的闲置截图。')
-            return
-        size=sum(p.stat().st_size for p in items)/1048576
-        if messagebox.askyesno("清理闲置截图",f"永久删除 {len(items)} 张闲置截图（{size:.2f} MiB）？\n保留当前流程、已确认的定时版本和撤销记录使用的图片。",parent=self):
-            for p in items: template(p.name).unlink(missing_ok=True)
-            self.thumbs.clear()
-            self.set_status(f"已清理 {len(items)} 张闲置截图。")
+        if not lock:raise ValueError("已有流程在运行，请等运行结束再清理。")
+        try:
+            count,size=m.remove(report,keys,self.flows,self.history)
+        finally:
+            win32api.CloseHandle(lock)
+        if count:
+            if "images" in keys:self.thumbs.clear()
+            self.read_log()
+            self.set_status(f"已清理 {count} 个文件。")
+        return count,size
+
+    def startup_cleanup(self):
+        # 仅在编辑器启动后检查一次。定时执行器不维护目录，也不新增常驻任务。
+        if self.busy or self.locked or self.grab_current():return
+        import maintenance as m
+        try:
+            cfg=m.load_settings()
+            if not cfg["enabled"]:return
+            now=time.time()
+            last=cfg["last_run"]
+            if not last or last>now:
+                m.save_settings(dict(cfg,last_run=now))
+                return
+            if now-last<cfg["interval_days"]*86400:return
+            report=m.scan((),(),cfg["keep_days"],automatic=True)
+            keys=("logs","temp")
+            if any(report.groups[k] for k in keys):
+                self.remove_files(report,keys)
+            m.save_settings(dict(cfg,last_run=now))
+        except (OSError,ValueError,pywintypes.error):
+            self.set_status("自动清理未完成，下次启动时重试。")
     def add_menu(self):
         opts=[("截图并添加图片操作   F8",self.capture),("如果图片出现…",lambda:self.capture(kind='if_image')),
               ("循环执行",lambda:self.add_simple('repeat')),("",None)]
@@ -696,7 +719,7 @@ class Studio(tk.Tk):
         self.refresh()
         if code==1:messagebox.showwarning("流程停止",result,parent=self)
     def report_callback_exception(self,typ,value,tb):
-        with (LOGS/'interface.log').open('a',encoding='utf8') as file:traceback.print_exception(typ,value,tb,file=file)
+        with log_writer('interface') as file:traceback.print_exception(typ,value,tb,file=file)
         messagebox.showerror(APP,"操作未完成，请检查设置。\n"+str(value)[:220],parent=self)
 def scheduled(key,ticket):
     f=load(key)
@@ -734,7 +757,7 @@ def main():
 if __name__=='__main__':
     try:sys.exit(main())
     except Exception:
-        with (LOGS/'startup.log').open('a',encoding='utf-8') as out:traceback.print_exc(file=out)
+        with log_writer('startup') as out:traceback.print_exc(file=out)
         if '--scheduled' not in sys.argv:
             ctypes.windll.user32.MessageBoxW(None,"启动异常，详见 "+str(LOGS/'startup.log'),APP,16)
         sys.exit(1)

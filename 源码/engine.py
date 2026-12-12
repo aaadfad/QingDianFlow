@@ -97,6 +97,16 @@ def load_ic():
         best=None
         part_score=None
 
+        def _score_map(self,screen_cmp,temp_cmp):
+            # 大模板的 NumPy std() 会额外生成全尺寸 float64 数组。按原算法
+            # 将所有颜色值一起统计，临界值和近纯色模板仍由上游选择匹配方法。
+            if temp_cmp.nbytes>=256*1024 and temp_cmp.flags.c_contiguous:
+                flat=temp_cmp.reshape(temp_cmp.shape[0],-1)
+                deviation=cv2.meanStdDev(flat)[1][0,0]
+                if deviation>flow.Config.degenerate_template_std+.01:
+                    return cv2.matchTemplate(screen_cmp,temp_cmp,cv2.TM_CCOEFF_NORMED)
+            return super()._score_map(screen_cmp,temp_cmp)
+
         def _peaks(self,result,threshold):
             # 复用本次得分图。没有候选时无需额外的整图膨胀和排序。
             score=cv2.minMaxLoc(result)[1]
@@ -441,6 +451,14 @@ class Runner:
         self.probe_result=""
         self.match_score=None
         self._downloads={}
+
+    def close(self):
+        """会话结束即断开回调和运行数据，保留界面需要的步骤号和定位结果。"""
+        self.locator=None
+        self._downloads.clear()
+        self.anchor=self.pid=0
+        self.caption=""
+        self.say=self.demo=None
 
     def now(self):
         return time.monotonic()-self._paused_time
