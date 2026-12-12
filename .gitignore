@@ -1,0 +1,32 @@
+# 本地发行目录和压缩包由 GitHub Releases 单独管理
+/程序/
+/程序1.1/
+/压缩包/
+*.exe
+*.zip
+*.7z
+
+# Python 和打包工具
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+
+# 本地流程、截图、日志与环境设置
+flows/
+images/
+logs/
+templates/
+error_snapshots/
+screenshots_author/
+*.log
+*.tmp
+.env
+.env.*
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini

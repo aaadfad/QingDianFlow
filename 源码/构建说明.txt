@@ -1,0 +1,30 @@
+轻点流程 1.1  ·  构建说明
+
+使用 64 位 Windows 10/11 和包含 Tcl/Tk 的 64 位 Python 3.14。入口为 main.py。
+在源码所在目录打开 PowerShell，按顺序运行以下命令。安装依赖和打包均可用当前用户身份完成。
+
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m PyInstaller --distpath dist --workpath build studio.spec
+
+产物位于 dist\轻点流程1.1-Windows。分发时将这个文件夹整体压缩，保留 _internal、快速上手.txt 和开源说明。不要单独复制 EXE。
+打包时保留 PNG、ICO、字体支持与 Tk 运行库，排除未使用的 Pillow AVIF、WebP 编解码器和 OpenCV 的视频解码组件。编辑器启动时无需加载 OpenCV 和 NumPy。
+
+测试和数据
+如需独立测试，可先在当前 PowerShell 执行
+$env:QINGDIAN_DATA = Join-Path $env:TEMP ("QingDianTest-" + [guid]::NewGuid().ToString("N"))
+.\.venv\Scripts\python.exe -B main.py
+测试结束后关闭该终端。这个变量仅指定数据目录，不能隔离 Windows 任务计划。使用临时目录测试时请勿启用真实定时任务。
+正式数据在 %LOCALAPPDATA%\QingDianFlow11。1.0 的数据在 QingDianFlow。两个版本分别管理各自的定时任务。切换源码和 EXE 入口或挪动程序目录时，请在新位置重新保存已启用的定时。
+
+实现说明
+engine.py 扩展 ImgClickFlow 2.0.0 的图像引擎。优先按物理坐标截取桌面指定区域，保留 Pillow 兼容回退。升级引擎时需重新核对模板缓存、候选点筛选、去重和多显示器坐标。首次打开会使用本机字体生成练习模板。定时执行由 Windows 任务计划程序在当前用户交互式登录会话中启动。
+
+开源许可
+轻点流程源代码采用 Mozilla Public License 2.0（MPL-2.0）。许可全文见项目根目录的 LICENSE 或便携包的 开源说明/LICENSE。1.1 完整源码可从 https://github.com/aaadfad/QingDianFlow/tree/v1.1 获取。
+
+第三方组件
+ImgClickFlow 2.0.0，作者 yushihong，MPL-2.0。未修改上游库。上游版本源代码及许可见 https://pypi.org/project/imgclickflow/2.0.0/#files 和 https://github.com/honggescripts/ImgClickFlow 。发布包在 开源说明 文件夹附有原始 ImgClickFlow 源码和许可证。
+Python、NumPy、Pillow、OpenCV、pywin32 等第三方组件各自的许可见发布包 _internal 中的许可证和元数据。引擎仅做本地操作，使用者自行管理本地模板和自动化操作的目标与权限。
+

@@ -1,0 +1,250 @@
+"""不接触桌面或调度器。所有鼠标、按键、窗口、时钟和识图操作均由替身提供。"""
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,QINGDIAN_DATA=folder):
+    import engine as e
+
+
+def picture(kind="click",**kw):
+    return dict(dict(kind=kind,image="test.png",title="目标",score=.93,timeout=1),**kw)
+
+
+class Clock:
+    def __init__(self):
+        self.now=0
+        self.stopped=False
+        self.on_wait=lambda:None
+
+    def wait(self,seconds):
+        self.now+=seconds
+        self.on_wait()
+
+    def is_set(self): return self.stopped
+    def set(self): self.stopped=True
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.clock=Clock()
+        self.foreground=8
+        self.paused=threading.Event()
+        self.log=[]
+        self.locator=Mock(tempsize=(20,10),dedup_radius=5)
+        self.locator._load_template.return_value=SimpleNamespace(shape=(10,20,3))
+        self.locator.find_all.return_value=[(-170,30)]
+        self.driver=Mock()
+        self.driver.ScreenEngine.return_value=self.locator
+        self.gui=Mock()
+        self.gui.GetForegroundWindow.side_effect=lambda:self.foreground
+        self.gui.GetWindowRect.return_value=(-200,0,400,300)
+        self.gui.IsIconic.return_value=False
+        self.gui.GetCursorPos.return_value=(-160,35)
+        self.gui.GetWindowText.return_value="目标"
+        self.api=Mock()
+        user=Mock()
+        user.GetDpiForWindow.return_value=96
+        user.GetAsyncKeyState.return_value=0
+        self.wins=Mock(return_value=[8])
+        self.point=Mock(return_value=8)
+        self.patch=patch.multiple(e,
+            template=lambda _:Path(__file__),load_ic=lambda:self.driver,
+            screen=lambda:(-1920,0,3840,1080),G=self.gui,win32api=self.api,
+            WP=SimpleNamespace(GetWindowThreadProcessId=lambda h:(1,9)),
+            u=user,unlocked=lambda:True,looks_like=lambda *a:True,find_windows=self.wins,
+            top_at=self.point,unicode_char=Mock(),foreground=lambda w,*a:True,
+            time=SimpleNamespace(monotonic=lambda:self.clock.now,time_ns=lambda:1))
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.runner=e.Runner(self.clock,self.log.append,paused=self.paused)
+
+    def run_steps(self,*steps,start=0):
+        self.runner.execute(list(steps),countdown=0,start=start)
+
+    def test_deadline_prevents_late_match_and_late_click(self):
+        def miss(*args,**kwargs):
+            self.clock.wait(.32)
+            self.locator.best=.82
+            return []
+        self.locator.find_all.side_effect=miss
+        with self.assertRaisesRegex(e.Halt,"82.0%.*93%"):
+            self.run_steps(picture(timeout=.5))
+        self.assertEqual(self.locator.find_all.call_count,1)
+        self.assertAlmostEqual(self.clock.now,.5)
+        def late(*args,**kwargs):
+            self.clock.wait(.51)
+            return [(-170,30)]
+        self.locator.find_all.side_effect=late
+        with self.assertRaises(e.Halt): self.run_steps(picture(timeout=.5))
+        self.driver.mouse_moveto.assert_not_called()
+        self.driver.mouse_left_click.assert_not_called()
+
+    def test_relative_region_offset_and_confirmation(self):
+        self.gui.GetCursorPos.return_value=(-138,32)
+        self.run_steps(picture(region=[20,10,80,40],offset_x=22,offset_y=-3))
+        areas=[call.kwargs["area_real"] for call in self.locator.find_all.call_args_list]
+        self.assertEqual(areas,[(-180,10,80,40),(-170,30,20,10)])
+        self.driver.mouse_moveto.assert_called_once_with(-138,32)
+        self.driver.mouse_left_click.assert_called_once_with(k=1)
+
+    def test_bad_offset_or_cover_cannot_be_skipped(self):
+        with self.assertRaises(e.Halt): self.run_steps(picture(skip=True,offset_x=-1000))
+        self.point.return_value=9
+        with self.assertRaises(e.Halt): self.run_steps(picture(skip=True,retries=2))
+        self.driver.mouse_left_click.assert_not_called()
+
+    def test_pause_discards_old_hit_and_excludes_pause_time(self):
+        def detect(*args,**kwargs):
+            if self.locator.find_all.call_count==1:
+                self.paused.set()
+                return [(-160,30)]
+            return [(-170,30)]
+        self.clock.on_wait=lambda:self.paused.clear() if self.clock.now>3 else None
+        self.locator.find_all.side_effect=detect
+        self.run_steps(picture(timeout=.5))
+        self.assertEqual(self.locator.find_all.call_count,3)
+        self.driver.mouse_moveto.assert_called_once_with(-160,35)
+        self.driver.mouse_left_click.assert_called_once()
+
+    def test_pause_foreground_and_stop(self):
+        self.paused.set()
+        def switch():
+            self.paused.clear()
+            self.foreground=17
+        self.clock.on_wait=switch
+        with self.assertRaisesRegex(e.Halt,"暂停期间"): self.runner.poll()
+        self.paused.set()
+        self.clock.on_wait=self.clock.set
+        with self.assertRaises(e.Cancelled): self.runner.poll()
+
+    def test_gone_requires_seen_and_two_misses(self):
+        self.locator.find_all.return_value=[]
+        with self.assertRaisesRegex(e.Halt,"未见图片"):
+            self.run_steps(picture("gone",require_seen=True))
+        self.locator.find_all.side_effect=[[],[(-170,30)],[],[]]
+        self.run_steps(picture("gone",require_seen=True,timeout=3))
+        self.driver.mouse_moveto.assert_not_called()
+
+    def test_branch_repeats_and_step_mode(self):
+        self.runner.step_mode=True
+        pauses=[]
+        def resume():
+            if self.paused.is_set():
+                pauses.append(self.runner.current)
+                self.paused.clear()
+        self.clock.on_wait=resume
+        self.locator.find_all.return_value=[]
+        self.run_steps(dict(kind="repeat",count=2),picture("if_image"),
+                       picture(),dict(kind="end"),dict(kind="delay",seconds=.1),dict(kind="end"))
+        self.assertEqual(pauses,[1,4,1])
+        self.assertEqual(self.runner.current,4)
+        self.driver.mouse_left_click.assert_not_called()
+
+    def test_limited_conditional_loop(self):
+        self.locator.find_all.side_effect=[[(-170,30)],[(-170,30)],[],[],[]]
+        self.run_steps(picture("if_image",limit=4,timeout=.5),dict(kind="delay",seconds=.1),
+                       dict(kind="end"),dict(kind="delay",seconds=.2))
+        self.assertEqual(sum(line.startswith("2/4") for line in self.log),2)
+        self.assertEqual(self.runner.current,3)
+        self.locator.find_all.side_effect=None
+        self.log.clear()
+        self.run_steps(picture("if_image",limit=3),dict(kind="delay",seconds=.1),dict(kind="end"))
+        self.assertEqual(sum(line.startswith("2/3") for line in self.log),3)
+
+    def test_preflight_rejects_incomplete_context(self):
+        repeat=dict(kind="repeat",count=2)
+        end=dict(kind="end")
+        key=dict(kind="keys",value="Enter")
+        steps=[repeat,picture(),end]
+        for seq,start in ((steps,1),(steps,2),(steps+[key],0),([picture(),key],1),
+                          ([picture("if_image"),picture(),end,key],0),([repeat],0)):
+            with self.assertRaises(e.Halt): e.check_flow(seq,start)
+        with self.assertRaisesRegex(e.Halt,"每轮"):
+            e.check_flow([dict(kind="focus",title="窗口"),repeat,key,picture(),end])
+        self.assertEqual(e.parse_keys("Ctrl+F8"),[17,119])
+        for key in ("F8","F11","F12","Alt+F11"):
+            with self.assertRaises(e.Halt): e.parse_keys(key)
+
+    def test_timeout_after_move_never_retries(self):
+        self.driver.mouse_moveto.side_effect=lambda x,y:self.clock.wait(.49)
+        with self.assertRaisesRegex(e.Halt,"点击前超时"):
+            self.run_steps(picture(skip=True,retries=2,timeout=.5))
+        self.driver.mouse_moveto.assert_called_once()
+        self.driver.mouse_left_click.assert_not_called()
+
+    def test_skip_does_not_reuse_earlier_focus(self):
+        self.locator.find_all.return_value=[]
+        with self.assertRaisesRegex(e.Halt,"输入目标"):
+            self.run_steps(dict(kind="focus",title="目标"),picture(skip=True),dict(kind="keys",value="Enter"))
+        self.api.keybd_event.assert_not_called()
+
+    def test_retry_only_unmatched_image(self):
+        self.locator.find_all.side_effect=[[],[],[(-170,30)],[(-170,30)]]
+        self.run_steps(picture(retries=1,timeout=.5))
+        self.driver.mouse_left_click.assert_called_once()
+        self.wins.return_value=[]
+        with self.assertRaisesRegex(e.Halt,"目标窗口"):
+            self.run_steps(picture("if_image",skip=True),dict(kind="end"))
+        self.wins.return_value=[8]
+        self.locator.find_all.side_effect=None
+        self.locator.find_all.return_value=[(-170,30),(-90,30)]
+        with self.assertRaisesRegex(e.Halt,"多处"):
+            self.run_steps(picture("if_image"),dict(kind="end"))
+
+    def test_stable_download_ignore_temp_and_reuse(self):
+        with tempfile.TemporaryDirectory() as folder:
+            delay=dict(kind="download",folder=folder,pattern="*",stable=1,timeout=2)
+            Path(folder,"a.crdownload").write_bytes(b"unfinished")
+            Path(folder,"~$office.xlsx").write_bytes(b"lock")
+            Path(folder,"empty.xlsx").touch()
+            with self.assertRaises(e.WaitTimeout): self.run_steps(delay)
+            p=Path(folder,"test.xlsx")
+            p.write_bytes(b"data")
+            self.run_steps(delay)
+            with self.assertRaises(e.WaitTimeout): self.runner.download(delay)
+            p.write_bytes(b"updated")
+            self.assertTrue(self.runner.download(delay))
+
+    def test_strip_boundaries_cover_every_possible_match_once(self):
+        rect=(-3840,-400,3840,2160)
+        areas=list(e._strips(rect,92,59))
+        self.assertGreater(len(areas),1)
+        rows=[i for x,y,w,h in areas for i in range(y,y+h-59+1)]
+        self.assertEqual(rows,list(range(-400,-400+2160-59+1)))
+
+    def test_region_capture_cleans_up_on_failure_and_success(self):
+        user,gdi,np,cv=Mock(),Mock(),Mock(),Mock()
+        user.GetDC.return_value=101
+        gdi.CreateCompatibleDC.return_value=102
+        gdi.SelectObject.return_value=104
+        pixels=e.c.create_string_buffer(80)
+        def create(dc,info,mode,pointer,*args):
+            pointer._obj.value=e.c.addressof(pixels)
+            return 103
+        gdi.CreateDIBSection.side_effect=create
+        with patch.object(e.c,"WinDLL",side_effect=[user,gdi]):
+            capture=e._region_grabber(np,cv)
+        gdi.BitBlt.side_effect=[False,True]
+        with self.assertRaises(OSError): capture((-202,1,5,4))
+        self.assertIs(capture((-202,1,5,4)),cv.cvtColor.return_value)
+        gdi.BitBlt.assert_called_with(102,0,0,5,4,101,-202,1,e.C.SRCCOPY)
+        for cleanup in (user.ReleaseDC,gdi.DeleteDC,gdi.DeleteObject):
+            self.assertEqual(cleanup.call_count,2)
+
+    def test_scroll_requires_mouse_in_target(self):
+        focus=dict(kind="focus",title="目标")
+        scroll=dict(kind="scroll",lines=-3)
+        self.run_steps(focus,scroll)
+        self.api.mouse_event.assert_called_once_with(e.C.MOUSEEVENTF_WHEEL,0,0,-360,0)
+        self.point.return_value=7
+        with self.assertRaises(e.Halt): self.run_steps(focus,scroll)
+        self.api.mouse_event.assert_called_once()
+
+
+if __name__=="__main__":
+    unittest.main()
