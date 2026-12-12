@@ -47,13 +47,18 @@ class ThemeTests(unittest.TestCase):
                             app.paint()
                             self.assertIs(app.paper.sprig,sprig)
                             self.assertEqual(len(app.c.find_all()),first)
-                            self.assertEqual(sum(h.tag=='step' for h in app.hotspots),4)
-                            for x,y,fn in [(60,105,app.create),(1008,40,app.start),
-                                           (70,642,app.storage_settings),(900,147,app.capture)]:
+                            self.assertEqual([h.tag for h in app.hotspots if h.tag and h.tag[0]=='step'],
+                                             [('step',i) for i in range(4)])
+                            self.assertIn(('library','delay'),[h.tag for h in app.hotspots])
+                            app.sidebar.show_flows()
+                            app.paint()
+                            for x,y,fn in [(60,126,app.create),(1008,40,app.start),
+                                           (70,642,app.storage_settings),(940,109,app.capture)]:
                                 e=SimpleNamespace(x=x*factor,y=y*factor)
                                 self.assertEqual(app.hit(e).command,fn)
                                 app.motion(e)
                                 app.hide_tip()
                             self.assertLessEqual(len(app.responses),len(app.hotspots))
                             self.assertEqual(len(app.images),2)
+                            app.sidebar.show_library()
                 finally:app.shutdown()

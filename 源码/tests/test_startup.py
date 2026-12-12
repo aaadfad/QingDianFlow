@@ -23,7 +23,7 @@ class StartupTests(unittest.TestCase):
             override=patch.multiple(mod,**dirs)
             override.start()
             self.addCleanup(override.stop)
-        self.studio=Mock(busy=False,locked=False,flows=[],history=[])
+        self.studio=Mock(busy=False,locked=False,flows=[],history=[],future=[])
         self.studio.grab_current.return_value=None
         self.studio.remove_files.side_effect=lambda *args:main.Studio.remove_files(self.studio,*args)
         self.now=time.time()

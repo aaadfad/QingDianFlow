@@ -22,7 +22,7 @@ a.binaries=[b for b in a.binaries if 'opencv_videoio_ffmpeg' not in b[0].lower()
 pyz=PYZ(a.pure)
 exe=EXE(pyz,a.scripts,[],exclude_binaries=True,name='轻点流程',debug=False,bootloader_ignore_signals=False,
         strip=False,upx=False,console=False,disable_windowed_traceback=False,icon=str(root/'qing.ico'))
-coll=COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='轻点流程1.3-Windows')
+coll=COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='轻点流程1.4-Windows')
 
 # 保持说明与实际安装的引擎版本一致，不从旧发布目录复制文件。
 out=Path(coll.name)

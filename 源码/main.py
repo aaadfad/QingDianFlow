@@ -6,7 +6,10 @@ if sys.stderr is None: sys.stderr=open(os.devnull,'w',encoding='utf-8')
 import engine
 from engine import Halt,u,DEMO,check_flow
 from design import *
-from paper import Stationery,tab,underline,tape
+from paper import Stationery,underline
+from drag import Drag
+from inspector import Inspector
+from sidebar import Sidebar
 from storage import *
 from editors import name_form,step_form,schedule_form,screenshot
 from runner_ui import Session,example,practice,Hotkeys
@@ -58,8 +61,8 @@ def open_help(app):
     d=Sheet(app,"使用说明",f"{APP}  {VERSION}    /    本地运行",480)
     for title,t in [
         ("1   试一次","选「入门练习」并运行。练习板会在本地打开。F11 暂停或继续，按住 F12 可停止。"),
-        ("2   添加与编辑","按 F8 框选按钮，在预览中指定落点。双击步骤可编辑，放大镜可测试匹配度和落点。新步骤插在选中行下方。Ctrl+Z 撤销步骤修改。"),
-        ("3   条件、循环与调试","从「添加操作」创建条件或循环，选中起始行后添加内部步骤，选结束行在块外添加。调试也会实际操作，逐步运行时按 F11 继续。"),
+        ("2   添加与编辑","从操作库拖到橙线处，或按 F8 截图。拖动卡片排序，单击修改属性，双击打开完整设置。Ctrl+Z 撤销，Ctrl+Y 重做。"),
+        ("3   条件、循环与调试","拖动条件或循环时整组移动。放在结束行前可插入组内，放在结束行后可移到组外。调试也会实际操作，逐步运行时按 F11 继续。"),
         ("4   定时","定时设置只对当前流程生效。执行时需要用户已登录、桌面解锁、目标程序可用。修改步骤后，请点击「确认更新」或重新保存定时设置。"),
         ("5   备份与导入","流程标题旁的「…」可导入或导出流程。包内含明文输入、路径和截图，不含定时和日志。请勿记录密码。导入后先逐步检查。")]:
         label(d.body,title,14,SEA,True).pack(anchor='w',pady=(px(10),px(3)))
@@ -80,6 +83,8 @@ def logs_form(app):
     d.show()
 
 class Studio(tk.Tk):
+    short=staticmethod(short)
+
     def __init__(self):
         super().__init__()
         self.withdraw()
@@ -89,8 +94,8 @@ class Studio(tk.Tk):
         self.paper=Stationery(self)
         self.configure(bg=BG)
         self.minsize(px(914),px(580))
-        w=min(px(1088),self.winfo_screenwidth()-26)
-        h=min(px(718),self.winfo_screenheight()-px(94))
+        w=min(px(1260),self.winfo_screenwidth()-26)
+        h=min(px(794),self.winfo_screenheight()-px(94))
         center(self,w,h)
         self.option_add('*TCombobox*Listbox.font',font(14))
         style=ttk.Style(self)
@@ -110,6 +115,7 @@ class Studio(tk.Tk):
         self.last_log=''
         self.thumbs=OrderedDict()
         self.history=deque(maxlen=20)
+        self.future=deque(maxlen=20)
         self.status_color=SUB
         self.hotkeys=None
         self.pairs={}
@@ -119,6 +125,11 @@ class Studio(tk.Tk):
         self.responses={}
         self.tooltip=None
         self.pending=None
+        self.drag=Drag(self)
+        self.sidebar=Sidebar(self)
+        self.inspector=Inspector(self)
+        self.show_panel=None
+        self.panel_visible=False
         self.protocol('WM_DELETE_WINDOW',self.shutdown)
         self.c.bind('<Configure>',self.refresh)
         self.c.bind('<Motion>',self.motion)
@@ -129,12 +140,16 @@ class Studio(tk.Tk):
         self.c.bind('<Double-Button-1>',self.double)
         self.c.bind('<Button-3>',self.right)
         self.c.bind('<MouseWheel>',self.wheel)
-        self.bind('<Control-n>',lambda e:self.protected(self.create))
-        self.bind('<Control-Return>',lambda e:self.protected(self.start))
-        self.bind('<Delete>',lambda e:self.protected(lambda:self.remove_step(self.step)) if self.step>=0 else None)
-        self.bind('<Return>',lambda e:self.protected(lambda:self.edit(self.step)) if self.step>=0 else None)
-        self.bind('<Control-z>',lambda e:self.protected(self.undo))
-        self.bind('<Escape>',lambda e:self.protected(lambda:self.choose(-1)))
+        self.bind('<FocusOut>',self.focus_out)
+        self.bind('<Escape>',self.escape)
+        # 快捷键只属于画布和主窗口。在文字、搜索和数字框内保留原生编辑行为。
+        for key,cmd in [('<Control-n>',self.create),('<Control-Return>',self.start),
+                        ('<Delete>',lambda:self.remove_step(self.step)),
+                        ('<Return>',lambda:self.step>=0 and self.edit(self.step)),
+                        ('<Alt-Up>',lambda:self.step>=0 and self.move(self.step,-1)),
+                        ('<Alt-Down>',lambda:self.step>=0 and self.move(self.step,1)),
+                        ('<Control-z>',self.undo),('<Control-y>',self.redo)]:
+            self.bind(key,lambda e,cmd=cmd:self.shortcut(e,cmd))
         self.configure_data()
         self.deiconify()
         self.hotkeys=Hotkeys({0x77:self.capture_hotkey})
@@ -164,16 +179,18 @@ class Studio(tk.Tk):
         if self.busy:
             self.session.end.set()
             return
+        self.cancel_drag()
+        if not self.confirm_draft():return
         if self.hotkeys:self.hotkeys.close()
         self.thumbs.clear()
         measure_font.cache_clear()
         self.destroy()
     def capture_hotkey(self):
-        if self.busy or self.locked or self.grab_current():return
+        if self.busy or self.locked or self.grab_current() or self.drag.source is not None:return
         free=mutex('run')
         if free:
             win32api.CloseHandle(free)
-            self.protected(lambda:self.capture(delay=.20))
+            self.with_saved(lambda:self.capture(delay=.20))
     def watch(self):
         if not self.busy and not self.locked:
             stamp=log_stamp(self.flow['id'])
@@ -191,7 +208,7 @@ class Studio(tk.Tk):
             self.c.itemconfigure('last_status',text=self.status_line(),fill=color)
         else:self.refresh()
     def status_line(self):
-        return short(self.bar_status or self.last_log or "准备就绪，运行前请确认目标窗口和操作内容。",self.w-319,13)
+        return short(self.bar_status or self.last_log or "就绪",self.list_right-self.list_left-155,13)
     def layout_steps(self):
         steps=self.flow['steps']
         self.pairs=block_pairs(steps)
@@ -204,6 +221,7 @@ class Studio(tk.Tk):
     def select(self,i):
         if i!=self.index or not self.flows or getattr(self,'history_key',None)!=self.flows[i]['id']:
             self.history.clear()
+            self.future.clear()
         self.history_key=self.flows[i]['id']
         self.index=i
         self.offset=0
@@ -245,26 +263,82 @@ class Studio(tk.Tk):
         try: fn()
         except (Halt,OSError,ValueError,pywintypes.error) as ex: messagebox.showwarning(APP,str(ex),parent=self)
         finally: self.locked=False
+
+    def confirm_draft(self):
+        if not self.inspector.dirty():return True
+        yes=messagebox.askyesnocancel("步骤属性","是否应用当前步骤的修改？\n选择「否」会放弃未应用的修改。",
+                                    parent=self)
+        if yes is None:return False
+        if yes:return self.inspector.apply()
+        self.inspector.discard()
+        return True
+
+    def with_saved(self,fn):
+        self.protected(lambda:self.confirm_draft() and fn())
+
+    def shortcut(self,e,cmd):
+        if e.widget in (self,self.c) and self.drag.source is None:
+            self.with_saved(cmd)
+            return 'break'
+
+    def cancel_drag(self):
+        self.tint(self.pressed,1)
+        self.pressed=None
+        return self.drag.cancel()
+
+    def escape(self,e):
+        if self.cancel_drag():return 'break'
+        if e.widget in (self,self.c):self.with_saved(lambda:self.choose(-1))
+        else:self.c.focus_set()
+
+    def focus_out(self,e):
+        # Tk 也把主窗口向内部画布转交焦点记作 FocusOut。第一次按下时不能取消拖动。
+        if e.widget is self and self.drag.source is not None and self.focus_displayof() is None:
+            self.cancel_drag()
+
+    def toggle_inspector(self):
+        self.show_panel=not self.panel_visible
+        self.c.focus_set()
+        self.refresh()
+
     def press(self,e):
+        self.c.focus_set()
+        self.cancel_drag()
         self.pressed=self.hit(e)
         self.tint(self.pressed,3)
+        if self.pressed:
+            tag=self.pressed.tag
+            if isinstance(tag,tuple) and tag[0] in ('step','library'):
+                self.drag.press(e,tag[1])
+
     def action(self,e):
         self.hide_tip()
         h=self.hit(e)
         pressed,self.pressed=self.pressed,None
         self.tint(pressed,1)
-        if h and h is pressed: self.protected(h.command)
+        if self.drag.release(e):return
+        if h and h is pressed:
+            # 浏览操作库、折叠面板等不必放弃正在输入的属性。
+            if h.tag=='view' or h.tag==('step',self.step) or h.command==self.toggle_inspector:
+                self.protected(h.command)
+            else:self.with_saved(h.command)
+
     def double(self,e):
-        self.pressed=None
+        self.cancel_drag()
         h=self.hit(e)
-        if h and h.tag=='step':
-            h.command()
-            self.protected(lambda:self.edit(self.step))
+        if h and isinstance(h.tag,tuple) and h.tag[0]=='step':
+            self.with_saved(lambda:self.open_row(h.tag[1],self.edit))
+
     def right(self,e):
+        if self.cancel_drag():return
         h=self.hit(e)
-        if h and h.tag=='step':
-            h.command()
-            self.protected(lambda:self.step_menu(self.step))
+        if h and isinstance(h.tag,tuple) and h.tag[0]=='step':
+            self.with_saved(lambda:self.open_row(h.tag[1],self.step_menu))
+
+    def open_row(self,i,cmd):
+        self.choose(i)
+        cmd(i)
+
     def hide_tip(self,*args):
         self.tint(getattr(self,'_over',None),1)
         if self.tooltip:
@@ -273,6 +347,9 @@ class Studio(tk.Tk):
         self.c.delete("tip")
         self._over=None
     def motion(self,e):
+        if self.drag.motion(e):
+            if self._over or self.tooltip:self.hide_tip()
+            return
         h=self.hit(e)
         if getattr(self,'_over',None)==h: return
         self.c.config(cursor="hand2" if h else "")
@@ -291,12 +368,13 @@ class Studio(tk.Tk):
             self.tooltip=self.after(520,show)
     def wheel(self,e):
         if not hasattr(self,'visible') or self.locked or self.busy:return
-        before=(self.left_offset,self.offset)
+        before=self.offset
         direction=-1 if e.delta>0 else 1
         if e.x<px(215):
-            self.left_offset=max(0,min(len(self.flows)-self.max_left,self.left_offset+direction))
-        else: self.offset=max(0,min(len(self.flow['steps'])-self.visible,self.offset+direction))
-        if before!=(self.left_offset,self.offset):self.refresh()
+            self.sidebar.wheel(direction)
+            return
+        self.offset=max(0,min(len(self.flow['steps'])-self.visible,self.offset+direction))
+        if before!=self.offset:self.refresh()
     def button(self,x,y,w,h,title,key,cmd,theme='plain',tooltip=''):
         bg,fg,edge,hover,down={
             'main':(GREEN,'white','#056345','#059669','#045739'),
@@ -315,149 +393,183 @@ class Studio(tk.Tk):
             self.area(x-14,y-15,28,30,fn,tip)
             self.feedback(pad,'','#FAE6C2','#F6CE8F')
         ico(self.c,key,x,y,'#714425' if enabled else '#C8B39A',18)
+    def practice(self):
+        practice(self)
+
+    def open_help(self):
+        open_help(self)
+
     def paint(self):
         self.pending=None
         self.hide_tip()
         ca=self.c
         w=round(ca.winfo_width()/S);h=round(ca.winfo_height()/S)
-        if w<400: return
+        if w<400 or h<200:return
         self.w=w;self.h=h
         ca.delete('all')
         self.hotspots=[]
         self.responses.clear()
         self.images=[]
         self.paper.background(ca,w,h)
-        ca.create_image(px(40),px(42),image=self.logoimg)
-        txt(ca,74,31,"轻点流程",22,"#FFF7E7",True)
-        txt(ca,75,56,f"桌面自动化   /   {VERSION}",12,"#FFE3BD")
-        self.button(14,87,183,40,'新建流程','plus',self.create,'dark','Ctrl + N')
-        txt(ca,19,157,"我的流程",14,"#FFF1D7",True)
-        txt(ca,190,157,str(len(self.flows)),13,"#FFE2B6",False,'e')
-        self.max_left=max(1,(h-365)//63)
-        self.left_offset=max(0,min(len(self.flows)-self.max_left,self.left_offset))
-        self.paper.botanical(ca,h,min(self.max_left,len(self.flows)))
-        for i in range(self.left_offset,min(self.left_offset+self.max_left,len(self.flows))):
-            f=self.flows[i];on=i==self.index;y=180+(i-self.left_offset)*63
-            if on:tab(ca,y)
-            else: pad=rect(ca,11,y,198,y+55,7,'')
-            ico(ca,'flow',30,y+21,SEA if on else '#FFDA9B',17)
-            txt(ca,47,y+18,short(f['name'],143,14,True),14,INK if on else '#FFF8EB',True)
-            sub=schedule_text(f["schedule"]) if f["schedule"]["enabled"] else f"{len(f['steps'])} 步  ·  手动运行"
-            txt(ca,47,y+39,short(sub,143,12),12,SUB if on else '#F1D9BC')
-            self.area(11,y,187,55,lambda i=i:self.select(i),f['name'] if len(f['name'])>9 else '')
-            if not on:self.feedback(pad,'','#7C4222','#532513')
-        if len(self.flows)>self.max_left:
-            txt(ca,20,h-167,"滚轮查看更多流程",12,'#F2DABC')
-        for text,icon,y,fn in [('练习板','demo',h-116,lambda:practice(self)),
-                               ('存储与清理','storage',h-76,self.storage_settings),
-                               ('使用说明','help',h-36,lambda:open_help(self))]:
-            pad=rect(ca,12,y-17,198,y+17,6,'')
-            ico(ca,icon,32,y,'#FFE4B5',18);txt(ca,53,y,text,14,'#FFF4DF',True)
-            self.area(16,y-17,180,36,fn)
-            self.feedback(pad,'','#7C4222','#532513')
-        left=243;right=w-28
-        f=self.flow;steps=f['steps'];s=f["schedule"]
-        ca.create_rectangle(px(215),0,px(w+1),px(107),fill='#FFF9ED',width=0)
-        line(ca,215,107,w,107)
-        head=short(f['name'],right-left-316,24,True)
-        dx=left+measure_font(24,True).measure(head)/S
-        txt(ca,left,32,head,24,INK,True)
-        underline(ca,left,52,min(132,dx-left))
-        self.iconbtn('edit',dx+20,36,self.rename,'重命名')
-        self.iconbtn('more',dx+54,36,self.menu_flow,'导入、导出、复制或删除')
-        ico(ca,'clock',left+9,76,SEA if s['enabled'] else SUB,16)
-        sched=schedule_text(s) if s["enabled"] else "未启用定时"
-        if s['enabled'] and s['mode']=='仅一次' and next_time(s) is None: sched='单次计划已过期'
-        txt(ca,left+24,76,short(sched,255,13),13,SEA if s["enabled"] else SUB)
-        self.area(left,61,279,30,self.schedule,'设置执行时间')
-        if pending_schedule(f):
-            rect(ca,right-245,62,right,91,6,'#FFF4D9')
-            txt(ca,right-234,76,'定时仍用上次确认版本',12,'#86551B')
-            txt(ca,right-11,76,'确认更新  ›',13,'#8F5607',True,'e')
-            self.area(right-245,62,245,29,self.publish,'将当前修改应用于定时执行')
+        self.sidebar.paint()
+        self.paint_header()
+        # 较窄的屏幕初始折叠，手动展开后仍保留可操作的画布宽度。
+        self.panel_visible=(w>=1030 and self.step>=0) if self.show_panel is None else self.show_panel
+        panel_width=min(350,max(285,round(w*.255))) if self.panel_visible else 0
+        if self.panel_visible:
+            self.inspector.show(w-panel_width,80,panel_width,h-80)
         else:
-            ico(ca,'check',right-65,76,GREEN,16)
-            txt(ca,right-51,76,'已保存',13,SUB)
-        self.button(right-237,18,110,39,"定时设置","clock",self.schedule)
-        self.button(right-115,18,115,39,"运行流程","play",self.start,'main','Ctrl + Enter  ·  执行实际操作')
-        txt(ca,left,147,'操作步骤',18,INK,True)
-        rect(ca,left+85,135,left+121,159,7,'#F6DFBB')
-        txt(ca,left+103,147,str(len(steps)),12,INK,True,'center')
-        self.iconbtn('undo',left+144,147,self.undo,'撤销步骤修改  Ctrl + Z',bool(self.history))
-        self.button(right-350,128,81,38,"调试","debug",self.debug_menu,'plain','逐步运行或从所选步骤开始')
-        self.button(right-258,128,137,38,"截图添加   F8","shot",self.capture,'pale','框选屏幕上的目标')
-        self.button(right-110,128,110,38,"添加操作","plus",self.add_menu)
-        first=179
-        footer=h-98
-        self.visible=max(1,int((footer-first-6)//76))
-        self.offset=max(0,min(len(steps)-self.visible,self.offset))
+            self.inspector.hide()
+        margin=20 if w-panel_width>740 else 13
+        self.list_left=215+margin
+        self.list_right=w-panel_width-margin
+        self.paint_list()
+        self.drag.redraw()
+
+    def paint_header(self):
+        ca=self.c
+        left,right=238,self.w-20
+        f=self.flow;s=f["schedule"]
+        ca.create_rectangle(px(215),0,px(self.w+1),px(80),fill='#FFF9ED',width=0)
+        line(ca,215,80,self.w,80)
+        head=short(f['name'],right-left-413,23,True)
+        dx=left+measure_font(23,True).measure(head)/S
+        txt(ca,left,26,head,23,INK,True)
+        underline(ca,left,45,min(132,dx-left))
+        self.iconbtn('edit',dx+20,27,self.rename,'重命名')
+        self.iconbtn('more',dx+52,27,self.menu_flow,'导入、导出、复制或删除')
+        sched=schedule_text(s) if s["enabled"] else "未启用定时"
+        if s['enabled'] and s['mode']=='仅一次' and next_time(s) is None:sched='单次计划已过期'
+        ico(ca,'clock',left+7,62,SEA if s['enabled'] else SUB,15)
+        txt(ca,left+20,62,short(sched,188,12),12,SEA if s["enabled"] else SUB)
+        self.area(left,49,193,26,self.schedule,'设置执行时间')
+        if pending_schedule(f):
+            txt(ca,left+209,62,'定时仍用旧版  ·  确认更新  ›',12,SEA,True)
+            self.area(left+202,49,170,25,self.publish,'将当前修改应用于定时执行')
+        else:
+            x=left+min(205,measure_font(12).measure(sched)/S+42)
+            ico(ca,'flow',x,62,SEA,15)
+            txt(ca,x+12,62,f"共 {len(f['steps'])} 步",12,SUB)
+        self.button(right-334,19,110,40,'定时设置','clock',self.schedule)
+        self.button(right-213,19,84,40,'调试','debug',self.debug_menu,'plain','逐步运行或从所选步骤开始')
+        self.button(right-118,19,118,40,'运行流程','play',self.start,'main','Ctrl + Enter  ·  执行实际操作')
+
+    def paint_list(self):
+        ca=self.c
+        left,right=self.list_left,self.list_right
+        w=right-left
+        steps=self.flow['steps']
+        txt(ca,left,109,'操作步骤',17,INK,True)
+        self.iconbtn('undo',left+98,109,self.undo,'撤销  Ctrl + Z',bool(self.history))
+        self.iconbtn('redo',left+130,109,self.redo,'重做  Ctrl + Y',bool(self.future))
+        self.iconbtn('panel',right-12,109,self.toggle_inspector,
+                     '收起步骤属性' if self.panel_visible else '展开步骤属性')
+        self.button(right-172,91,134,35,'截图添加   F8','shot',self.capture,'pale','框选屏幕上的目标')
+        if not self.sidebar.library:
+            if w>=470:
+                self.button(right-283,91,100,35,'操作库','plus',self.sidebar.show_library)
+            else:
+                self.iconbtn('plus',right-192,109,self.sidebar.show_library,'展开操作库')
+        line(ca,left,137,right,137)
+        self.first=174
+        self.pitch=76 if self.h>=680 else 68
+        self.row_height=self.pitch-12
+        footer=self.h-57
+        self.visible=max(1,(footer-self.first-28)//self.pitch)
+        n=len(steps)
+        self.offset=max(0,min(n-self.visible,self.offset))
+        last=min(self.offset+self.visible,n)
         if not steps:
-            cy=(first+footer)/2
-            rect(ca,left,first,right,footer-15,10,PAPER,EDGE)
+            cy=(self.first+footer-22)/2
+            rect(ca,left,self.first-10,right,footer-20,12,PAPER,EDGE)
             mid=(left+right)/2
-            ico(ca,'shot',mid,cy-75,SEA,35)
-            txt(ca,mid,cy-30,'从第一个按钮开始',19,INK,True,'center')
-            txt(ca,mid,cy+6,'切到目标窗口，按 F8 框选；或直接添加等待、文字与快捷键。',14,SUB,False,'center')
-            self.button(mid-67,cy+36,134,39,'开始截图','shot',self.capture,'main')
-        for i in range(self.offset,min(len(steps),self.offset+self.visible)):
-            y=first+(i-self.offset)*76
-            st=steps[i];knd=st["kind"]
-            indent=self.depth[i]*13
-            x=left+indent
-            for level in range(self.depth[i]):
-                xx=left+6+level*13
-                line(ca,xx,y-5,xx,y+71,'#D2AD75',1)
-            is_block=knd in BLOCKS or knd=='end'
-            selected=self.step==i
-            bg='#FFF0CD' if selected else '#FFF5E0' if is_block else PAPER
-            rect(ca,x,y+2,right,y+68,9,'#EADBC4')
-            body=rect(ca,x,y,right,y+66,9,bg,'#D0811C' if selected else '#D5AF75' if is_block else EDGE)
-            if selected:rect(ca,x+1,y+15,x+4,y+51,1,AMBER)
-            if i<999:ca.create_image(px(x+24),px(y+33),image=self.paper.stamp)
-            txt(ca,x+24,y+33,f'{i+1:02}',12 if i<99 else 10,RED,True,'center')
-            col=STEP_COLORS.get(knd,('#EDE6FF','#643DAD'))
-            rect(ca,x+46,y+15,x+84,y+53,8,'#EEE0C9')
-            rect(ca,x+46,y+14,x+84,y+52,9,col[0])
-            ico(ca,'type' if knd in TEXT_MODES else knd,x+65,y+33,col[1],20)
-            room=right-x-(341 if knd in VISUAL else 245)
-            title=st.get('name') or KINDS[knd]
-            sub=caption(st)
-            if knd=='end':
-                opener=self.pairs[i]
-                title="结束"+("循环" if steps[opener]['kind']=='repeat' else '条件')
-                sub=f"对应第 {opener+1} 步   ·   选中后在块外添加"
-            elif knd in BLOCKS and self.pairs[i]==i+1:sub="空白块   ·   选中此行后添加内部步骤"
-            txt(ca,x+99,y+21,short(title,room,16,True),16,INK,True)
-            txt(ca,x+99,y+45,short(sub,room,13),13,SUB)
-            self.area(left,y,right-left,66,lambda i=i:self.choose(i),'双击编辑  ·  选中后在下方插入','step')
-            if not selected:self.feedback(body,bg,'#FFF8E9','#FDEACA')
-            if knd in VISUAL:
-                rect(ca,right-236,y+10,right-155,y+59,3,'#E7D8BF')
-                rect(ca,right-236,y+8,right-155,y+57,3,'#FFFEFB','#E7D5BC')
-                try:
-                    im=self.thumbnail(st['image'])
-                    self.images.append(im)
-                    ca.create_image(px(right-195),px(y+33),image=im)
-                except Exception: txt(ca,right-195,y+33,'需重截',12,'#A84B2D',False,'center')
-                self.iconbtn('test',right-135,y+33,lambda i=i:self.probe(i),'定位测试，不点击')
-            self.iconbtn('up',right-106,y+33,lambda i=i:self.move(i,-1),'上移',i>0 and knd!='end')
-            self.iconbtn('down',right-78,y+33,lambda i=i:self.move(i,1),'下移',self.pairs.get(i,i)<len(steps)-1 and knd!='end')
-            self.iconbtn('edit',right-49,y+33,lambda i=i:self.edit(i),'编辑步骤',knd!='end')
-            self.iconbtn('more',right-20,y+33,lambda i=i:self.step_menu(i),'复制、重截或删除')
-        if len(steps)>self.visible:
-            span=self.visible*76-8
-            y0=first+span*self.offset/len(steps)
-            rect(ca,right+9,y0,right+13,y0+span*self.visible/len(steps),2,'#C6A17C')
-            if right-left>645:txt(ca,left+172,148,f"{self.offset+1}–{self.offset+self.visible} / {len(steps)}",12,SUB)
-        rect(ca,left,footer+2,right,h-17,10,'#E7D9BD')
-        rect(ca,left,footer,right,h-19,10,'#FFF0C4','#F1D7A2')
-        tape(ca,left,footer)
-        ico(ca,'logs',left+24,footer+23,SEA,17)
-        txt(ca,left+41,footer+23,"运行记录",14,INK,True)
-        txt(ca,left+122,footer+23,"F11  暂停 / 继续      F12  停止",12,SUB)
-        txt(ca,right-16,footer+24,"查看全部   ›",13,SEA,True,'e')
-        self.area(right-120,footer+4,115,36,lambda:logs_form(self),'打开运行记录')
-        txt(ca,left+17,footer+53,self.status_line(),13,self.status_color,tags='last_status')
+            ico(ca,'shot',mid,cy-74,SEA,34)
+            txt(ca,mid,cy-29,'把第一个操作拖到这里',18,INK,True,'center')
+            txt(ca,mid,cy+5,'也可以按 F8，框选屏幕上的按钮。',14,SUB,False,'center')
+            self.button(mid-64,cy+38,128,39,'开始截图','shot',self.capture,'main')
+        else:
+            spine=left+16
+            end_y=self.first+(last-self.offset)*self.pitch+7
+            line(ca,spine,self.first-19,spine,end_y,'#C08A53')
+            for y,cap,hidden,delta in [(self.first-19,'开始',self.offset,-1),
+                                       (end_y,'结束',n-last,1)]:
+                if hidden:
+                    ico(ca,'up' if delta<0 else 'down',spine,y,SEA,17)
+                    txt(ca,spine+24,y,('上方' if delta<0 else '下方')+f'还有 {hidden} 步',12,SEA)
+                    self.area(left,y-12,156,24,lambda d=delta:self.page_steps(d),'翻页','view')
+                else:
+                    ca.create_oval(px(spine-7),px(y-7),px(spine+7),px(y+7),outline=GREEN,fill=PAPER)
+                    ca.create_oval(px(spine-4),px(y-4),px(spine+4),px(y+4),outline='',fill=GREEN)
+                    rect(ca,spine+20,y-11,spine+70,y+11,10,'#FFF0D4','#E3C095')
+                    txt(ca,spine+45,y,cap,12,INK,True,'center')
+            for i in range(self.offset,last):self.paint_step(i)
+            if n>self.visible:
+                span=self.visible*self.pitch-12
+                thumb=max(18,span*self.visible/n)
+                y0=self.first+(span-thumb)*self.offset/(n-self.visible)
+                rect(ca,right+7,y0,right+11,y0+thumb,2,'#C6A17C')
+        rect(ca,left,footer,right,self.h-11,8,'#FFF8E9','#E6CBA4')
+        ico(ca,'logs',left+21,footer+23,SEA,18)
+        txt(ca,left+38,footer+23,'运行记录',14,INK,True)
+        line(ca,left+111,footer+14,left+111,footer+32)
+        txt(ca,left+124,footer+23,self.status_line(),13,self.status_color,tags='last_status')
+        ico(ca,'up',right-19,footer+23,SEA,16)
+        self.area(left,footer,w,46,lambda:logs_form(self),'查看运行记录  ·  F11 暂停或继续，F12 停止','view')
+
+    def page_steps(self,direction):
+        self.offset+=direction*self.visible
+        self.refresh()
+
+    def paint_step(self,i):
+        ca=self.c
+        left,right=self.list_left,self.list_right
+        steps=self.flow['steps']
+        y=self.first+(i-self.offset)*self.pitch
+        height=self.row_height
+        center=y+height/2
+        st=steps[i];kind=st['kind']
+        indent=12
+        x=left+46+self.depth[i]*indent
+        for level in range(self.depth[i]):
+            xx=left+51+level*indent
+            line(ca,xx,y-6,xx,y+height+6,'#D2AD75')
+        grouped=kind in BLOCKS or kind=='end'
+        selected=self.step==i
+        bg='#F0FAF2' if selected else '#FFF3DA' if grouped else PAPER
+        rect(ca,x,y+2,right,y+height+2,8,'#EADBC4')
+        body=rect(ca,x,y,right,y+height,8,bg,GREEN if selected else '#D5AF75' if grouped else EDGE)
+        spine=left+16
+        ca.create_oval(px(spine-15),px(center-15),px(spine+15),px(center+15),
+                       fill=PAPER,outline='#B56732',width=px(1))
+        txt(ca,spine,center,f'{i+1:02}',13 if i<99 else 10 if i<999 else 8,INK,True,'center')
+        ico(ca,'grip',x+18,center,'#8C6543',18)
+        col=STEP_COLORS.get(kind,('#EDE6FF','#643DAD'))
+        rect(ca,x+34,center-19,x+72,center+19,7,col[0])
+        ico(ca,'type' if kind in TEXT_MODES else kind,x+53,center,col[1],22)
+        title=st.get('name') or KINDS[kind]
+        sub=caption(st)
+        if kind=='end':
+            opener=self.pairs[i]
+            title="结束"+("循环" if steps[opener]['kind']=='repeat' else '条件')
+            sub=f"对应第 {opener+1} 步   ·   选中后在组外添加"
+        elif kind in BLOCKS and self.pairs[i]==i+1:
+            sub="空白组   ·   拖到结束行之前添加组内步骤"
+        preview=kind in VISUAL and right-x>=365
+        room=right-x-132-(93 if preview else 0)
+        txt(ca,x+85,center-11,short(title,room,16,True),16,INK,True)
+        txt(ca,x+85,center+12,short(sub,room,13),13,SUB)
+        self.area(left,y,right-left,height,lambda:self.choose(i),
+                  '拖动整组排序  ·  双击编辑' if grouped else '拖动排序  ·  单击查看属性  ·  双击编辑',('step',i))
+        if not selected:self.feedback(body,bg,'#FFF8E9','#FDEACA')
+        if preview:
+            rect(ca,right-130,center-23,right-46,center+23,5,'#FFFEFB','#E7D5BC')
+            try:
+                im=self.thumbnail(st['image'])
+                self.images.append(im)
+                ca.create_image(px(right-88),px(center),image=im)
+            except (ValueError,OSError,Image.DecompressionBombError):
+                txt(ca,right-88,center,'需重截',12,RED,False,'center')
+        self.iconbtn('more',right-21,center,lambda:self.open_row(i,self.step_menu),'编辑、移动、复制或删除')
     def choose(self,i):
         self.step=i
         if i>=0:
@@ -469,7 +581,9 @@ class Studio(tk.Tk):
         validate_steps(steps)
         candidate=dict(self.flow,steps=steps)
         save(candidate)
-        if record:self.history.append((self.flow["steps"],self.step))
+        if record:
+            self.history.append((self.flow["steps"],self.step))
+            self.future.clear()
         self.flows[self.index]=candidate
         self.layout_steps()
         self.bar_status=''
@@ -477,10 +591,20 @@ class Studio(tk.Tk):
         self.choose(index)
     def undo(self):
         if not self.history:return
+        current=(self.flow['steps'],self.step)
         steps,index=self.history[-1]
         self.commit(steps,index,False)
+        self.future.append(current)
         self.history.pop()
         self.set_status("已撤销上一次步骤修改。")
+    def redo(self):
+        if not self.future:return
+        current=(self.flow['steps'],self.step)
+        steps,index=self.future[-1]
+        self.commit(steps,index,False)
+        self.history.append(current)
+        self.future.pop()
+        self.set_status("已重做上一次步骤修改。")
     def add_flow(self,f):
         save(f)
         self.flows.insert(0,f)
@@ -488,7 +612,9 @@ class Studio(tk.Tk):
         self.select(0)
     def create(self):
         name=name_form(self)
-        if name:self.add_flow(new_flow(name))
+        if name:
+            self.add_flow(new_flow(name))
+            self.sidebar.show_library()
     def rename(self):
         name=name_form(self,self.flow['name'],"重命名流程")
         if name:
@@ -583,7 +709,7 @@ class Studio(tk.Tk):
         from cleanup_ui import settings_form
         import maintenance as m
         def scan(days):
-            return m.scan(self.flows,self.history,days)
+            return m.scan(self.flows,[*self.history,*self.future],days)
         def save_options(cfg):
             # 新开启或更改周期后重新计时，避免下次打开立即删文件。
             old=m.load_settings()
@@ -598,7 +724,7 @@ class Studio(tk.Tk):
         lock=mutex("run")
         if not lock:raise ValueError("已有流程在运行，请等运行结束再清理。")
         try:
-            count,size=m.remove(report,keys,self.flows,self.history)
+            count,size=m.remove(report,keys,self.flows,[*self.history,*self.future])
         finally:
             win32api.CloseHandle(lock)
         if count:
@@ -627,28 +753,45 @@ class Studio(tk.Tk):
             m.save_settings(dict(cfg,last_run=now))
         except (OSError,ValueError,pywintypes.error):
             self.set_status("自动清理未完成，下次启动时重试。")
-    def add_menu(self):
-        opts=[("截图并添加图片操作   F8",self.capture),("如果图片出现…",lambda:self.capture(kind='if_image')),
-              ("循环执行",lambda:self.add_simple('repeat')),("",None)]
-        for k in ('focus','delay','download','type','keys','scroll'):
-            opts.append((KINDS[k],lambda k=k:self.add_simple(k)))
-        opts.extend([("",None),("打开本地练习板",lambda:self.add_simple("demo"))])
-        self.menu_at(opts)
-    def add_simple(self,k):
-        item=dict(kind="demo",name="打开本地练习板") if k=="demo" else step_form(self,k)
-        if item:self.put(item)
-    def put(self,item,i=None):
+    def drop(self,source,slot):
+        """slot 始终指向原列表两项间的空隙，移动前不改变选择或列表。"""
+        def finish():
+            steps=self.flow['steps']
+            if not 0<=slot<=len(steps):return
+            if isinstance(source,str):
+                self.add_kind(source,slot)
+                return
+            if not 0<=source<len(steps):return
+            a,b=self.span(source)
+            if a<=slot<=b:return
+            target=slot if slot<a else slot-(b-a)
+            rest=steps[:a]+steps[b:]
+            self.commit(rest[:target]+steps[a:b]+rest[target:],target)
+        self.with_saved(finish)
+
+    def add_kind(self,kind,slot=None):
+        if kind in VISUAL:
+            self.capture(kind=kind,slot=slot)
+            return
+        if kind=='demo':item=dict(kind='demo',name='打开本地练习板')
+        elif kind=='delay' and slot is not None:item=dict(kind='delay',seconds=2)
+        elif kind=='repeat' and slot is not None:item=dict(kind='repeat',count=2)
+        else:item=step_form(self,kind)
+        if item:self.put(item,slot=slot)
+
+    def put(self,item,i=None,*,slot=None):
         steps=self.flow["steps"].copy()
         if i is None:
-            i=self.step+1 if self.step>=0 else len(steps)
+            i=slot if slot is not None else (self.step+1 if self.step>=0 else len(steps))
             additions=[item]
             if item['kind'] in BLOCKS:additions.append(dict(kind='end'))
             steps[i:i]=additions
         else:steps[i]=item
         self.commit(steps,i)
         if item['kind'] in BLOCKS and self.pairs[i]==i+1:
-            self.set_status('当前组为空，点「添加操作」或按 F8 插入内部步骤。选中结束行后可在组外添加。',SEA)
-    def capture(self,i=None,old=None,delay=.55,kind="click"):
+            self.set_status('将操作拖到结束行前，添加组内步骤。',SEA)
+
+    def capture(self,i=None,old=None,delay=.55,kind="click",*,slot=None):
         while True:
             picture=screenshot(self,delay)
             if not picture:return
@@ -657,7 +800,7 @@ class Studio(tk.Tk):
             if isinstance(item,tuple):
                 old=item[1]
                 continue
-            self.put(item,i)
+            self.put(item,i,slot=slot)
             break
     def edit(self,i):
         old=self.flow['steps'][i]
@@ -689,7 +832,10 @@ class Studio(tk.Tk):
             self.commit(steps[:b]+copy.deepcopy(steps[a:b])+steps[b:],b)
         opts=[('编辑步骤' if s['kind']!='end' else '定位到开始行',lambda:self.edit(i)),
               ('复制整组' if b-a>1 else '复制此步',duplicate)]
-        if s["kind"] in VISUAL:opts.append(('重新截图',lambda:self.capture(i,s)))
+        if a>0:opts.append(('上移    Alt+↑',lambda:self.move(i,-1)))
+        if b<len(steps):opts.append(('下移    Alt+↓',lambda:self.move(i,1)))
+        if s["kind"] in VISUAL:
+            opts.extend([('重新截图',lambda:self.capture(i,s)),('测试定位',lambda:self.probe(i))])
         if s["kind"]!='end':
             opts.extend([('',None),('从该步运行',lambda:self.start(i)),('逐步调试',lambda:self.start(i,True))])
         if b-a>1:opts.extend([('',None),('解散分组，保留内部步骤',lambda:self.commit(steps[:a]+steps[a+1:b-1]+steps[b:],min(a,len(steps)-3)))])

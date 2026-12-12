@@ -41,14 +41,13 @@ class Stationery:
 
     def background(self,c,w,h):
         left=px(215)
-        for y in range(px(107),px(h+1),self.page.height()):
+        for y in range(px(80),px(h+1),self.page.height()):
             for x in range(left,px(w+1),self.page.width()):
                 c.create_image(x,y,image=self.page,anchor="nw")
         for y in range(0,px(h+1),self.cover.height()):
             c.create_image(0,y,image=self.cover,anchor="nw")
         stitch=(px(5),px(5))
         c.create_line(px(208),0,px(208),px(h),dash=stitch,fill="#DCAD70")
-        c.create_line(px(16),px(h-146),px(192),px(h-146),dash=stitch,fill="#DAB07B")
 
     def botanical(self,c,h,rows):
         # 留出滚动提示和底部工具栏，调整窗口大小时只切换固定几档。
