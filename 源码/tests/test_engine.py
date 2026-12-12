@@ -1,5 +1,6 @@
 """不接触桌面或调度器。所有鼠标、按键、窗口、时钟和识图操作均由替身提供。"""
 import os
+import queue
 import tempfile
 import threading
 import unittest
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 
 with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,QINGDIAN_DATA=folder):
     import engine as e
+    import runner_ui
 
 
 def picture(kind="click",**kw):
@@ -35,7 +37,7 @@ class EngineTests(unittest.TestCase):
         self.foreground=8
         self.paused=threading.Event()
         self.log=[]
-        self.locator=Mock(tempsize=(20,10),dedup_radius=5)
+        self.locator=Mock(tempsize=(20,10),dedup_radius=5,part_score=.9672)
         self.locator._load_template.return_value=SimpleNamespace(shape=(10,20,3))
         self.locator.find_all.return_value=[(-170,30)]
         self.driver=Mock()
@@ -72,7 +74,7 @@ class EngineTests(unittest.TestCase):
             self.locator.best=.82
             return []
         self.locator.find_all.side_effect=miss
-        with self.assertRaisesRegex(e.Halt,"82.0%.*93%"):
+        with self.assertRaisesRegex(e.Halt,"82.00%.*93%"):
             self.run_steps(picture(timeout=.5))
         self.assertEqual(self.locator.find_all.call_count,1)
         self.assertAlmostEqual(self.clock.now,.5)
@@ -91,6 +93,98 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(areas,[(-180,10,80,40),(-170,30,20,10)])
         self.driver.mouse_moveto.assert_called_once_with(-138,32)
         self.driver.mouse_left_click.assert_called_once_with(k=1)
+
+    def test_probe_score_and_pointer_at_half_threshold(self):
+        self.runner.probe=True
+        self.assertEqual(e.pointer_point(21,11),(10,5))
+        for op in ("click","double","right","move"):
+            self.run_steps(picture(op,score=.5,offset_x=-10,offset_y=-5))
+            self.assertEqual(self.runner.probe_point,(-170,30))
+            self.assertIn("匹配度 96.72% · 最低 50% · 截图内落点 (0, 0)",self.runner.probe_result)
+        self.run_steps(picture(score=.675,offset_x=22,offset_y=-8))
+        self.assertEqual(self.runner.probe_point,(-138,27))
+        self.assertIn("最低 67.5% · 截图外落点 (32, -3)",self.runner.probe_result)
+        self.driver.mouse_moveto.assert_not_called()
+        self.driver.mouse_left_click.assert_not_called()
+        self.driver.mouse_right_click.assert_not_called()
+        with self.assertRaisesRegex(e.Halt,"50%"):
+            self.run_steps(picture(score=.4999))
+        self.assertIn("99.99%",e._match_text(.99999994,1))
+        self.assertIn("100.00%",e._match_text(1,1))
+        self.assertIn("92.99%",e._match_text(.92999994,.93))
+
+    def test_probe_wait_and_gone_only_highlight_the_picture(self):
+        self.runner.probe=True
+        self.run_steps(picture())
+        for op in ("wait","gone"):
+            self.run_steps(picture(op,score=.5,offset_x=100,require_seen=True))
+            self.assertEqual(self.runner.pos,(-170,30,20,10))
+            self.assertIsNone(self.runner.probe_point)
+            self.assertNotIn("落点",self.runner.probe_result)
+            self.assertIn("96.72%",self.runner.probe_result)
+        with self.assertRaises(e.Halt):
+            self.run_steps(picture(),dict(kind="keys",value="Enter"))
+        self.driver.mouse_moveto.assert_not_called()
+        self.api.keybd_event.assert_not_called()
+
+    def test_probe_uses_highest_seam_peak_and_not_an_old_score(self):
+        self.gui.GetWindowRect.return_value=(0,0,1500,900)
+        # 第一片最后一个候选 y=514，第二片首个 y=515。两者是同一个按钮。
+        def find(*args,**kwargs):
+            self.locator.best=.9999
+            left,top,_,_=kwargs["area_real"]
+            self.locator.part_score=.9567 if top else .72
+            return [(200,515)] if top else [(201,514)]
+        self.locator.find_all.side_effect=find
+        self.runner.probe=True
+        self.run_steps(picture(score=.5))
+        self.assertEqual(self.runner.pos,(200,515,20,10))
+        self.assertEqual(self.runner.probe_point,(210,520))
+        self.assertIn("95.67%",self.runner.probe_result)
+        self.driver.mouse_moveto.assert_not_called()
+
+    def test_low_score_still_rejects_multiple_hits_and_cover(self):
+        self.runner.probe=True
+        self.locator.find_all.return_value=[(-170,30),(100,120)]
+        with self.assertRaisesRegex(e.Halt,"96.72%.*最低 50%.*多处"):
+            self.run_steps(picture(score=.5))
+        self.runner.probe=False
+        with self.assertRaisesRegex(e.Halt,"多处"):
+            self.run_steps(picture(score=.5,skip=True))
+        self.locator.find_all.return_value=[(-170,30)]
+        self.point.side_effect=[8,9]
+        with self.assertRaisesRegex(e.Halt,"遮挡"):
+            self.run_steps(picture(score=.5,offset_x=22))
+        self.driver.mouse_moveto.assert_not_called()
+        self.driver.mouse_left_click.assert_not_called()
+
+    def test_probe_result_survives_session_cleanup(self):
+        s=runner_ui.Session.__new__(runner_ui.Session)
+        s.events=queue.Queue()
+        s.f={"id":"test","steps":[picture()]}
+        s.scheduled=s.step_mode=False
+        s.probe=self.runner.probe=True
+        s.engine=self.runner
+        s.start=s.countdown=0
+        s.record=Mock(return_value=True)
+        s.work()
+        _,(code,result)=s.events.get_nowait()
+        self.assertEqual(code,0)
+        self.assertIn("96.72%",result)
+        self.assertIn("落点 (10, 5)",result)
+        s.record.assert_called_with(result)
+        self.assertIsNone(self.runner.locator)
+
+    def test_probe_marker_uses_absolute_screen_point(self):
+        gui=Mock()
+        with patch.multiple(runner_ui,tk=Mock(),G=gui,px=lambda x:x):
+            runner_ui.flash(Mock(),(-170,30,20,10),(-138,27))
+            self.assertEqual(gui.SetWindowPos.call_count,5)
+            x,y,w,h=gui.SetWindowPos.call_args.args[2:6]
+            self.assertEqual((x+w//2,y+h//2),(-138,27))
+            gui.reset_mock()
+            runner_ui.flash(Mock(),(-170,30,20,10))
+            self.assertEqual(gui.SetWindowPos.call_count,4)
 
     def test_bad_offset_or_cover_cannot_be_skipped(self):
         with self.assertRaises(e.Halt): self.run_steps(picture(skip=True,offset_x=-1000))

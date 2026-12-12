@@ -45,17 +45,29 @@ def practice(app,reset=True):
     b.update_idletasks()
     return b
 
-def flash(root,pos):
+def flash(root,pos,point=None):
     if not pos: return
     l,t,a,b=pos
-    for x,y,w,h in ((l-3,t-3,a+6,3),(l-3,t+b,a+6,3),(l-3,t,3,b),(l+a,t,3,b)):
-        v=tk.Toplevel(root,bg="#09D3A9")
+    def marker(x,y,w,h,dot=False):
+        bg="#010203" if dot else "#09D3A9"
+        v=tk.Toplevel(root,bg=bg)
         v.overrideredirect(True)
         v.geometry(f"{w}x{h}+0+0")
         v.attributes("-topmost",True)
+        v.attributes("-disabled",True)
+        if dot:
+            v.attributes("-transparentcolor",bg)
+            canvas=tk.Canvas(v,bg=bg,bd=0,highlightthickness=0,width=w,height=h)
+            canvas.pack()
+            canvas.create_oval(1,1,w-2,h-2,fill="#F34F22",outline="white",width=2)
         v.update_idletasks()
         G.SetWindowPos(G.GetAncestor(v.winfo_id(),2),C.HWND_TOPMOST,x,y,w,h,C.SWP_NOACTIVATE|C.SWP_SHOWWINDOW)
         v.after(1200,v.destroy)
+    for box in ((l-3,t-3,a+6,3),(l-3,t+b,a+6,3),(l-3,t,3,b),(l+a,t,3,b)):
+        marker(*box)
+    if point is not None:
+        radius=px(7)
+        marker(point[0]-radius,point[1]-radius,2*radius+1,2*radius+1,True)
 
 class Hotkeys:
     """独立消息窗口接收全局热键，不占用前台窗口或常驻线程。"""
@@ -173,7 +185,7 @@ class Session:
             if not self.record(mode+(f" · 从第 {self.start+1} 步开始" if self.start else "")):
                 raise Halt("运行记录不可写，未开始操作。请检查磁盘空间和权限。")
             self.engine.execute(self.f['steps'],self.countdown,start=self.start)
-            result='匹配成功，未点击图片。' if self.probe else "流程运行完成。"
+            result=self.engine.probe_result if self.probe else "流程运行完成。"
             code=0
         except Cancelled as e: code,result=2,str(e)
         except (Halt,ValueError) as e: code,result=1,str(e)
@@ -212,7 +224,7 @@ class Session:
                 code,result=arg
                 show=self.probe and not code
                 try:
-                    if show:flash(self.app,self.engine.pos)
+                    if show:flash(self.app,self.engine.pos,self.engine.probe_point)
                 finally:self.app.after(1320 if show else 280,lambda:self.finish(code,result))
                 return
         paused=self.paused.is_set()

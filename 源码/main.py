@@ -26,7 +26,7 @@ def caption(step):
         if step.get('require_seen'):extras.append('先出现')
         if step.get('retries'):extras.append(f"重试 {step['retries']} 次")
         if step.get('skip'):extras.append('可跳过')
-        return '  ·  '.join([KINDS[k],f"{round(step['score']*100)}%",f"{step['timeout']:g} 秒",*extras,where])
+        return '  ·  '.join([KINDS[k],f"{step['score']*100:g}%",f"{step['timeout']:g} 秒",*extras,where])
     if k=='demo':return "仅供本地练习"
     if k=='keys':return '按键组合   ·   '+step['value']
     if k=='type':return f"输入文字   ·   {len(step['value'])} 字符"
@@ -54,7 +54,7 @@ def open_help(app):
     d=Sheet(app,"使用说明",f"{APP}  {VERSION}    /    本地运行",480)
     for title,t in [
         ("1   试一次","选「入门练习」并运行。练习板会在本地打开。F11 暂停或继续，按住 F12 可停止。"),
-        ("2   添加与编辑","切到目标窗口按 F8 框选按钮。单击选中，双击编辑，放大镜只查找不点击。选中一行后，新步骤会插入该行下方。Ctrl+Z 撤销步骤修改。"),
+        ("2   添加与编辑","按 F8 框选按钮，在预览中指定落点。双击步骤可编辑，放大镜可测试匹配度和落点。新步骤插在选中行下方。Ctrl+Z 撤销步骤修改。"),
         ("3   条件、循环与调试","从「添加操作」创建条件或循环，选中起始行后添加内部步骤，选结束行在块外添加。调试也会实际操作，逐步运行时按 F11 继续。"),
         ("4   定时","定时设置只对当前流程生效。执行时需要用户已登录、桌面解锁、目标程序可用。修改步骤后，请点击「确认更新」或重新保存定时设置。"),
         ("5   备份与导入","流程标题旁的「…」可导入或导出流程。包内含明文输入、路径和截图，不含定时和日志。请勿记录密码。导入后先逐步检查。")]:

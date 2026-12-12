@@ -135,6 +135,7 @@ def field(parent,title,var,width=24):
 class Sheet(tk.Toplevel):
     def __init__(self,parent,title,note='',width=440):
         super().__init__(parent,bg='white')
+        self._traces=[]
         self.withdraw()
         self.title(title+"  ·  轻点流程")
         self.transient(parent)
@@ -146,6 +147,13 @@ class Sheet(tk.Toplevel):
         if note: label(self.body,note,13,SUB,wraplength=px(width-6)).pack(anchor='w',pady=(px(5),px(3)))
         self.bind('<Escape>',lambda e:self.destroy())
         self.result=None
+    def watch(self,variable,callback):
+        self._traces.append((variable,variable.trace_add("write",callback)))
+    def destroy(self):
+        # Tcl 变量回调会引用整个对话框，关闭时显式释放截图和控件。
+        for var,token in self._traces: var.trace_remove("write",token)
+        self._traces.clear()
+        super().destroy()
     def buttons(self,onok,title='确定',extra=None):
         f=tk.Frame(self.body,bg='white')
         f.pack(fill='x',pady=(px(20),0))

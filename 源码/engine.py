@@ -4,7 +4,7 @@ from ctypes import wintypes as W
 from pathlib import Path
 import win32gui as G, win32process as WP, win32api, win32con as C
 from PIL import ImageGrab, ImageStat
-from storage import HOME, VISUAL, KINDS, dates, template, block_pairs, check_pattern
+from storage import HOME, VISUAL, KINDS, MIN_SCORE, dates, template, block_pairs, check_pattern
 
 u=c.windll.user32
 k=c.windll.kernel32
@@ -92,13 +92,18 @@ def load_ic():
     capture=_region_grabber(np,cv2)
     class ScreenEngine(core._ImageEngine):
         best=None
+        part_score=None
 
         def _peaks(self,result,threshold):
             # 复用本次得分图。没有候选时无需额外的整图膨胀和排序。
             score=cv2.minMaxLoc(result)[1]
             if self.best is None or score>self.best: self.best=score
+            self.part_score=None
             if score<threshold: return (),(),()
-            return super()._peaks(result,threshold)
+            peaks=super()._peaks(result,threshold)
+            # 上游按分数降序返回，去重保留第一项。只记标量，不保留得分图。
+            if len(peaks[2]): self.part_score=float(peaks[2][0])
+            return peaks
 
         def _load_template(self,tempname,template_dir=None):
             image=super()._load_template(tempname,template_dir)
@@ -223,6 +228,19 @@ def unicode_char(ch):
 _CLICK=("click","double","right")
 _POINTER=(*_CLICK,"move")
 
+def pointer_point(width,height,offset_x=0,offset_y=0):
+    """以原图左上角为 (0,0)，允许落点在图片外、目标窗口内。"""
+    return width//2+offset_x,height//2+offset_y
+
+def _match_text(score,minimum,*,highest=False):
+    requirement=f"最低 {minimum*100:g}%"
+    if score is None: return "尚未完成匹配 · "+requirement
+    # 未达到最低要求时，避免四舍五入后看似达标，尤其不能将近似值显示为 100%。
+    shown=round(score*100,2)
+    if score<minimum and shown>=minimum*100: shown=int(score*10000)/100
+    if score<1: shown=min(shown,99.99)
+    return f"{'最高' if highest else ''}匹配度 {shown:.2f}% · {requirement}"
+
 def check_flow(steps,start=0):
     """只校验将执行的步骤；块必须完整，不能从块的中间启动。"""
     guard(steps,"先添加操作步骤。")
@@ -243,7 +261,8 @@ def check_flow(steps,start=0):
         if op in VISUAL:
             guard(template(s["image"]).is_file(),label+"图片丢失，请重新截图。")
             guard(s.get("exe") or s.get("title","").strip(),label+"需要指定窗口。")
-            guard(.75<=s['score']<=1 and .5<=s['timeout']<=600,label+"匹配率或超时时间有误。")
+            guard(MIN_SCORE<=s['score']<=1 and .5<=s['timeout']<=600,
+                  label+f"最低匹配度应为 {MIN_SCORE:.0%}–100%，超时应为 0.5–600 秒。")
             region=s.get("region")
             if region is not None:
                 guard(isinstance(region,(list,tuple)) and len(region)==4
@@ -311,6 +330,9 @@ class Runner:
         self.anchor=0
         self.locator=None
         self.pos=None
+        self.probe_point=None
+        self.probe_result=""
+        self.match_score=None
         self._downloads={}
 
     def now(self):
@@ -371,16 +393,24 @@ class Runner:
     def _scan(self,path,area,threshold,checkpoint):
         locator=self.locator
         th,tw=locator._load_template(path).shape[:2]
-        first=None
+        best=None
+        self.match_score=None
+        ambiguous=None
         for part in _strips(area,tw,th):
             checkpoint()
             hits=locator.find_all(path,timeout=0,area_real=part,threshold=threshold)
             checkpoint()
-            for hit in hits:
-                if first is None: first=hit
-                elif max(abs(a-b) for a,b in zip(hit,first))>locator.dedup_radius:
-                    return [first,hit]
-        return [first] if first is not None else []
+            if not hits: continue
+            # 分片接缝处可能出现同一按钮的相邻峰。坐标与分数必须取自同一峰。
+            hit=hits[0]
+            if len(hits)>1: ambiguous=hits[:2]
+            elif best is not None and max(abs(a-b) for a,b in zip(hit,best))>locator.dedup_radius:
+                ambiguous=[best,hit]
+            if ambiguous and not self.probe: return ambiguous
+            if best is None or locator.part_score>self.match_score:
+                best=hit
+                self.match_score=locator.part_score
+        return ambiguous or ([best] if best is not None else [])
 
     def locate(self,s):
         engine=load_ic()
@@ -392,6 +422,8 @@ class Runner:
         region=s.get("region")
         self.locator.best=None
         self.pos=None
+        self.probe_point=None
+        self.probe_result=""
         active=0
         misses=0
         seen=False
@@ -401,13 +433,14 @@ class Runner:
         found=[]
         moved=False
 
-        def diagnosis():
-            best=self.locator.best
-            msg=f"最高 {best:.1%}，阈值 {s['score']:.0%}" if best is not None else "尚未完成匹配"
+        def scaling():
             original=s.get("dpi")
             if original and dpi and original!=dpi:
-                msg+=f"。缩放从 {original/96:.0%} 变为 {dpi/96:.0%}，请检查缩放或重截"
-            return msg
+                return f" · 缩放 {original/96:.0%} → {dpi/96:.0%}"
+            return ""
+
+        def diagnosis():
+            return _match_text(self.locator.best,s["score"],highest=True)+scaling()
 
         def checkpoint():
             self.poll()
@@ -457,19 +490,33 @@ class Runner:
                         misses=0 if hits else misses+1
                         if misses>=2 and (seen or not s.get("require_seen")): return True
                     elif hits:
-                        guard(len(hits)==1,"找到多处相似图案，请缩小搜索区域或重截。")
+                        if len(hits)>1:
+                            details=_match_text(self.match_score,s["score"],highest=True)+"。" if self.probe else ""
+                            raise Halt(details+"找到多处相似图案，请提高匹配度、缩小范围或重截。")
                         left,top=hits[0]
                         tw,th=self.locator.tempsize
-                        cx,cy=left+tw//2,top+th//2
-                        px=cx+(s.get("offset_x",0) if op in _POINTER else 0)
-                        py=cy+(s.get("offset_y",0) if op in _POINTER else 0)
+                        rx,ry=pointer_point(tw,th)
+                        cx,cy=left+rx,top+ry
+                        if op in _POINTER:
+                            rx,ry=pointer_point(tw,th,s.get("offset_x",0),s.get("offset_y",0))
+                        px,py=left+rx,top+ry
+                        summary=""
+                        if self.probe:
+                            summary=_match_text(self.match_score,s["score"])
+                            if op in _POINTER:
+                                zone="截图内" if 0<=rx<tw and 0<=ry<th else "截图外"
+                                summary+=f" · {zone}落点 ({rx}, {ry})"
+                            summary+=" · 未点击"+scaling()
                         x,y,width,height=bounds(w)
-                        guard(x<=px<x+width and y<=py<y+height,"偏移后的目标在窗口之外，已停止。")
-                        guard(top_at(cx,cy)==w and top_at(px,py)==w,"目标或偏移位置被遮挡，已停止。")
+                        details=summary+"。" if summary else ""
+                        guard(x<=px<x+width and y<=py<y+height,details+"偏移后的目标在窗口之外，已停止。")
+                        guard(top_at(cx,cy)==w and top_at(px,py)==w,details+"目标或偏移位置被遮挡，已停止。")
                         self.pos=(left,top,tw,th)
                         if self.probe or op in ("wait","if_image"):
                             checkpoint()
-                            if self.probe: self.say(diagnosis())
+                            if self.probe:
+                                self.probe_result=summary
+                                if op in _POINTER: self.probe_point=(px,py)
                             return True
                         # 唯一匹配后重新采集按钮。暂停恢复后抛弃旧位置，重新搜索。
                         checkpoint()
@@ -595,6 +642,8 @@ class Runner:
         return True
 
     def execute(self,steps,countdown=3,start=0):
+        if self.probe:
+            guard(len(steps)==1 and start==0 and steps[0]["kind"] in VISUAL,"定位测试仅支持单个图片步骤。")
         pairs=check_flow(steps,start)
         self.poll()
         if any(s["kind"] in VISUAL for s in steps[start:]): load_ic()

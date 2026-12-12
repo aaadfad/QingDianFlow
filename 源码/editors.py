@@ -284,8 +284,8 @@ def step_form(app,kind,original=None,picture=None):
     if picture:
         image,info=picture
         data.update(info)
-        # 重截可能换到了别的窗口，不能沿用旧窗口的查找区域。
-        data.pop('region',None)
+        # 新截图可能换了控件或窗口，旧区域和落点不再适用。
+        for key in ('region','offset_x','offset_y'): data.pop(key,None)
     elif ispic:
         with Image.open(template(data["image"])) as src: image=src.copy()
     notes={
@@ -298,8 +298,9 @@ def step_form(app,kind,original=None,picture=None):
         'repeat':"在本步和对应的结束标记之间放入要重复执行的步骤。",
         'download':"查找本次运行中新建或更新的文件，等大小稳定后继续。"
     }
-    note=notes.get(kind,"优先截取有独特文字的按钮，避开动态数字和大块纯色。")
-    if picture and original and original.get('region'): note+=" 重截后已恢复全窗查找。"
+    note=notes.get(kind,"点击预览或拖动指针选点，方向键微调。等待操作无需选点。")
+    if picture and original and any(original.get(k) for k in ('region','offset_x','offset_y')):
+        note="已重截，恢复全窗查找。" + ("请重新确认鼠标落点。" if kind in _POINTER else note)
     heading="图片步骤" if ispic and not conditional else KINDS[kind]
     w=Sheet(app,('编辑' if original else '添加')+' · '+heading,note,440)
     p=w.body
@@ -313,33 +314,43 @@ def step_form(app,kind,original=None,picture=None):
         choice(right,kindvar,list(actions),14).pack(fill='x',ipady=px(4))
     else: focus=field(p,"步骤名称（可选）",namevar)
     if ispic:
+        from point_picker import PointPicker
         def action(): return kind if conditional else actions[kindvar.get()]
-        frame=tk.Frame(p,bg=BG,highlightthickness=1,highlightbackground=EDGE,height=px(76))
-        frame.pack(fill='x',pady=(px(10),px(6)))
-        frame.pack_propagate(False)
-        sample=image.copy()
-        sample.thumbnail((px(413),px(62)),Image.Resampling.LANCZOS)
-        t=ImageTk.PhotoImage(sample,master=w)
-        tk.Label(frame,image=t,bg=BG,bd=0).pack(expand=True)
+        options=_visual_options(kind,data)
+        picker=PointPicker(p,image,options)
+        picker.pack(fill='x',pady=(px(10),0))
         exe=data.get('exe','')
-        target=exe if len(exe)<=36 else exe[:32]+'…'
-        label(p,f"{image.width} × {image.height} px   ·   "+(target or "按窗口标题查找"),12,SUB).pack(anchor='w')
+        target=exe if len(exe)<=22 else exe[:20]+'…'
         title=tk.StringVar(value=data.get('title',''))
-        field(p,"窗口标题关键词（可缩短，留空仅按程序匹配）" if exe else "窗口标题关键词（必填）",title)
-        score=tk.StringVar(value=f"{data.get('score',.93)*100:g}")
+        field(p,"窗口标题关键词（留空按程序匹配） · "+target if exe else "窗口标题关键词（必填）",title)
+        score=tk.StringVar(value=f"{data.get('score',DEFAULT_SCORE)*100:g}")
         timeout=tk.StringVar(value=str(data.get('timeout',10)))
         a,b=_columns(p)
-        field(a,"最低匹配度  75–100%",score,12)
+        minimum=int(MIN_SCORE*100)
+        score_title=label(a,"",13,SUB,True)
+        score_title.pack(anchor='w',pady=(px(11),px(5)))
+        score_entry=entry(a,score,12)
+        score_entry.pack(fill='x',ipady=px(6))
+        def threshold_hint(*args):
+            try: value=float(score.get())
+            except ValueError: value=None
+            low=value is not None and minimum<=value<75
+            invalid=value is None or not minimum<=value<=100
+            color='#A94515' if low or invalid else SUB
+            text=f"最低匹配度  {minimum}–100%" + (" · 易误判" if low else "")
+            score_title.configure(text=text,fg=color)
+            score_entry.configure(highlightbackground=color if low or invalid else EDGE)
+        w.watch(score,threshold_hint)
+        threshold_hint()
         field(b,"超时秒数  0.5–600",timeout,12)
-        options=_visual_options(kind,data)
         row=tk.Frame(p,bg='white')
         row.pack(fill='x',pady=(px(12),0))
         summary=label(row,'',12,SUB,wraplength=px(326))
         def describe(*args):
             op=action()
+            picker.enable(op in _POINTER)
             opts=_visual_options(op,options)
             parts=['局部查找' if 'region' in opts else '全窗查找']
-            if opts.get('offset_x') or opts.get('offset_y'): parts.append('已设偏移')
             if opts.get('require_seen'): parts.append('先出现')
             if opts.get('limit'): parts.append(f"最多 {opts['limit']} 轮")
             if opts.get('retries'): parts.append(f"重试 {opts['retries']} 次")
@@ -347,13 +358,14 @@ def step_form(app,kind,original=None,picture=None):
             summary.configure(text=' · '.join(parts))
         def advanced():
             nonlocal options
-            chosen=_image_options(w,action(),options,data.get('_region'))
+            chosen=_image_options(w,action(),dict(options,**picker.offsets()),data.get('_region'))
             if chosen is not None:
                 options=chosen
+                if action() in _POINTER: picker.load(options)
                 describe()
         btn(row,"高级设置",advanced,small=True).pack(side='left',padx=(0,px(8)))
         summary.pack(side='left')
-        if not conditional: kindvar.trace_add('write',describe)
+        if not conditional: w.watch(kindvar,describe)
         describe()
     elif kind=='type':
         focus=box=_text_fields(p,data)
@@ -383,10 +395,14 @@ def step_form(app,kind,original=None,picture=None):
             item=dict(kind=kind,name=namevar.get().strip()[:50])
             if ispic:
                 item['kind']=action()
-                item.update(exe=data.get('exe',''),title=title.get().strip(),dpi=data.get('dpi',96),
-                            score=_number(score.get(),'最低匹配度',75,100)/100,
+                item.update(exe=data.get('exe',''),title=title.get().strip(),
+                            score=_number(score.get(),'最低匹配度',minimum,100)/100,
                             timeout=_number(timeout.get(),'超时秒数',.5,600))
-                item.update(_visual_options(item['kind'],options))
+                # 练习图或未记录缩放的模板没有原始 DPI，编辑时不能假设为 100%。
+                if data.get('dpi'): item['dpi']=data['dpi']
+                item.update(_visual_options(item['kind'],dict(options,**picker.offsets())))
+                if any(abs(item.get(k,0))>16000 for k in ('offset_x','offset_y')):
+                    raise Halt("落点偏移超过 16000 像素，请缩小截图范围。")
                 if reshoot:
                     item["image"]=data.get("image","")
                     w.finish(("reshot",item))
@@ -469,7 +485,7 @@ def schedule_form(app,f):
             _,n=read()
             status.configure(text=("下次运行  " if active.get() else "未启用  ·  预览  ")+n.strftime("%Y-%m-%d  %H:%M"))
         except Exception: status.configure(text="请检查日期、时间或星期。")
-    for v in (mode,active,at,day,once,*days): v.trace_add("write",update)
+    for v in (mode,active,at,day,once,*days): w.watch(v,update)
     def ok():
         try:
             if active.get():

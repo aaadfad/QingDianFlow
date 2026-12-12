@@ -4,13 +4,15 @@ from pathlib import Path
 import win32api, win32security, win32con, win32event, winerror, pywintypes
 import copy
 
-# 补丁升级沿用 1.1 的用户目录和任务标识。
+# 升级沿用 1.1 的用户目录和任务标识。
 HOME = Path(os.environ.get("QINGDIAN_DATA") or Path(os.environ["LOCALAPPDATA"])/"QingDianFlow11")
 FLOWS, IMAGES, LOGS = (HOME/x for x in ("flows","images","logs"))
 for folder in (FLOWS, IMAGES, LOGS):
     folder.mkdir(exist_ok=True, parents=True)
 APP = "轻点流程"
-VERSION = "1.1.1"
+VERSION = "1.2"
+MIN_SCORE = .50
+DEFAULT_SCORE = .93
 DAYS = "一二三四五六日"
 KINDS = {"click":"单击图片","double":"双击图片","right":"右键图片","move":"移到图片","wait":"等待图片出现","gone":"等待图片消失",
          "delay":"等待时长","type":"输入文字","keys":"按键组合","focus":"激活窗口","demo":"打开练习窗口"}
@@ -88,7 +90,7 @@ def validate_steps(steps):
             if any(type(st.get(k,0)) is not int or abs(st.get(k,0))>16000 for k in ('offset_x','offset_y')):
                 raise ValueError(f"第 {i} 步偏移量有误。")
             if type(st.get('require_seen',False)) is not bool or type(st.get('dpi',96)) is not int:raise ValueError("截图参数无效。")
-            if not valid_image_name(st.get("image")) or not (0.75<=st['score']<=1 and .5<=st['timeout']<=600):
+            if not valid_image_name(st.get("image")) or not (MIN_SCORE<=st['score']<=1 and .5<=st['timeout']<=600):
                 raise ValueError(f"第 {i} 步图片参数异常。")
             if not all(isinstance(st.get(k,""),str) for k in ("exe","title")): raise ValueError('窗口名称无效。')
         if op in ('type','keys','focus') and not isinstance(st.get("title" if op=="focus" else "value"),str): raise ValueError("步骤参数缺失。")
