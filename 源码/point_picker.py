@@ -1,5 +1,6 @@
 """截图落点编辑。坐标始终使用原图像素，标记只画在画布上。"""
-from design import tk, Image, ImageTk, Sheet, btn, label, px, font, SEA, SUB, EDGE, BG
+from design import (tk, Image, ImageTk, Sheet, btn, label, px, font,
+                    AMBER, BG, EDGE, INK, LIGHT, PAPER, RED, SEA, SUB)
 from engine import pointer_point
 
 
@@ -18,7 +19,7 @@ def view_axis(size, space, point, zoom):
 
 class PointPicker(tk.Frame):
     def __init__(self, parent, image, options, *, large=False):
-        super().__init__(parent, bg="white")
+        super().__init__(parent, bg=PAPER)
         self.source = image
         self.large = large
         self.enabled = True
@@ -37,11 +38,11 @@ class PointPicker(tk.Frame):
         for key, delta in (("Left",(-1,0)), ("Right",(1,0)), ("Up",(0,-1)), ("Down",(0,1))):
             c.bind("<"+key+">", lambda e, d=delta: self.nudge(*d))
 
-        row = tk.Frame(self, bg="white", height=px(30))
+        row = tk.Frame(self, bg=PAPER, height=px(30))
         row.pack(fill="x", pady=(px(3),0))
         row.pack_propagate(False)
         self.info = label(row, "", 12, SUB)
-        self.tools = tk.Frame(row, bg="white")
+        self.tools = tk.Frame(row, bg=PAPER)
         self.tools.pack(side="right")
         self.info.pack(side="left", fill="x", expand=True)
         self.link("恢复居中", self.reset)
@@ -61,8 +62,9 @@ class PointPicker(tk.Frame):
 
     def link(self, title, command, primary=False):
         b = btn(self.tools, title, command, small=True)
-        b.configure(bg="#EAF1FF" if primary else "white", fg=SEA, activebackground="#DBE9FF",
-                    activeforeground=SEA, font=font(12,True), padx=px(7), pady=px(3))
+        b.configure(bg=LIGHT if primary else PAPER, fg=SEA, activebackground=AMBER if primary else LIGHT,
+                    activeforeground=INK, disabledforeground=SUB, font=font(12,True),
+                    highlightbackground=PAPER, highlightcolor=SEA, padx=px(7), pady=px(3))
         b.pack(side="left", padx=(px(4),0))
         return b
 
@@ -103,8 +105,11 @@ class PointPicker(tk.Frame):
         fit = min(space_x/sw, space_y/sh, 8 if self.large else 2)
         if self.large:
             for z, b in self.scales.items():
-                b.configure(bg=SEA if z==self.zoom else "white", fg="white" if z==self.zoom else SEA,
-                            state="disabled" if z and z<=fit else "normal")
+                unavailable = z and z<=fit
+                b.configure(bg=AMBER if z==self.zoom else PAPER, fg=INK if z==self.zoom else SEA,
+                            activebackground=AMBER if z==self.zoom else LIGHT,
+                            state="disabled" if unavailable else "normal",
+                            cursor="arrow" if unavailable else "hand2")
         scale = self.zoom or fit
         x, nx, dw = view_axis(sw, space_x, self.point[0], scale)
         y, ny, dh = view_axis(sh, space_y, self.point[1], scale)
@@ -128,7 +133,7 @@ class PointPicker(tk.Frame):
         text = f"{w} × {h} px"
         if self.enabled:
             text += f"    {'落点' if inside else '图外'}  X {x}   Y {y}"
-        self.info.configure(text=text, fg="#A04D13" if self.enabled and not inside else SUB)
+        self.info.configure(text=text, fg=RED if self.enabled and not inside else SUB)
         if not self.enabled or not inside or not self.box: return
         sx, sy, nx, ny = self.box
         if not (sx<=x<sx+nx and sy<=y<sy+ny):
@@ -141,9 +146,9 @@ class PointPicker(tk.Frame):
         ay = 1 if y<c.winfo_height()-px(24) else -1
         arrow = [(4,4),(10,20),(12,14),(18,20),(21,17),(15,11),(21,9)]
         c.create_polygon(*[(x+ax*px(i), y+ay*px(j)) for i,j in arrow], fill=SEA,
-                         outline="white", width=max(1,px(1.4)), tags="pointer")
+                         outline=PAPER, width=max(1,px(1.4)), tags="pointer")
         r = max(3,px(3))
-        c.create_oval(x-r,y-r,x+r,y+r,fill="#ED531B",outline="white",width=px(1),tags="pointer")
+        c.create_oval(x-r,y-r,x+r,y+r,fill="#E94B22",outline=PAPER,width=px(1),tags="pointer")
 
     def press(self, event):
         if not self.enabled or not self.box: return

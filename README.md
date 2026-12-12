@@ -2,11 +2,13 @@
 
 轻点流程是一款适用于 Windows 10/11 64 位的本地桌面自动化工具。用截图选中按钮，再把点击、等待、输入和下载检查排成一组可重复执行的步骤。
 
-![轻点流程 1.1 的流程编辑器和入门练习](轻点流程1.1-界面预览.png)
+![轻点流程 1.3 的流程编辑器和入门练习](轻点流程1.3-界面预览.jpg)
+
+1.3 换用了琥珀指针图标、浅色纸纹和栗褐色侧栏。纸纹只生成一次，空闲时无需刷新。练习板保留原有的按钮和提示图案，旧流程可以继续识别。
 
 ## 第一次运行
 
-1. 下载 [Windows 64 位便携包](https://github.com/aaadfad/QingDianFlow/releases/download/v1.2.2/QingDianFlow-1.2.2-Windows-x64.zip)，完整解压。更新说明和文件校验值见 [1.2.2 发布页](https://github.com/aaadfad/QingDianFlow/releases/tag/v1.2.2)。
+1. 下载 [Windows 64 位便携包](https://github.com/aaadfad/QingDianFlow/releases/download/v1.3/QingDianFlow-1.3-Windows-x64.zip)，完整解压。更新说明和文件校验值见 [1.3 发布页](https://github.com/aaadfad/QingDianFlow/releases/tag/v1.3)。
 2. 保留 `_internal` 文件夹，双击 `轻点流程.exe`。无需单独安装 Python。
 3. 打开“入门练习”，点击“运行流程”。程序会在本地练习板上点击按钮，再检查成功提示。
 

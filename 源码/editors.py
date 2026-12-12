@@ -48,7 +48,7 @@ def screenshot(root,delay=.52,on_ready=None):
         overlay.overrideredirect(True)
         overlay.attributes('-topmost',True)
         overlay.geometry(f'{a}x{b}+0+0')
-        pad=tk.Canvas(overlay,width=a,height=b,highlightthickness=0,bd=0,cursor="crosshair",bg='black')
+        pad=tk.Canvas(overlay,width=a,height=b,highlightthickness=0,bd=0,cursor="crosshair",bg=NAVY)
         pad.pack(fill='both',expand=True)
         photo=ImageTk.PhotoImage(shot,master=overlay)
         pad.create_image(0,0,image=photo,anchor='nw')
@@ -57,17 +57,19 @@ def screenshot(root,delay=.52,on_ready=None):
             pad.delete('shade')
             x,x2=sorted((x,x2));y,y2=sorted((y,y2))
             for region in [(0,0,a,y),(0,y,x,y2),(x2,y,a,y2),(0,y2,a,b)]:
-                pad.create_rectangle(*region,fill='#00141C',stipple='gray50',outline='',tags='shade')
+                pad.create_rectangle(*region,fill=NAVY,stipple='gray50',outline='',tags='shade')
             if x2>x and y2>y:
-                pad.create_rectangle(x,y,x2,y2,outline='#17FFD1',width=2,tags='shade')
+                # 深浅双线在浅色页面和深色工具栏上都能看清，原截图保持不变。
+                pad.create_rectangle(x,y,x2,y2,outline=NAVY,width=4,tags='shade')
+                pad.create_rectangle(x,y,x2,y2,outline=AMBER,width=2,tags='shade')
                 msg=f"{x2-x} × {y2-y}  像素"
                 tx,ty=max(0,min(x,a-px(174))),y-px(34) if y>px(38) else min(y2+px(6),b-px(36))
                 pad.create_rectangle(tx,ty,tx+px(160),ty+px(28),fill=NAVY,outline='',tags='shade')
-                pad.create_text(tx+px(9),ty+px(14),text=msg,font=font(13,True),anchor='w',fill='white',tags='shade')
+                pad.create_text(tx+px(9),ty+px(14),text=msg,font=font(13,True),anchor='w',fill=PAPER,tags='shade')
             else:
                 cx=-left+u.GetSystemMetrics(0)//2;cy=-top+px(45)
                 pad.create_rectangle(cx-px(242),cy-px(21),cx+px(242),cy+px(21),outline='',fill=NAVY,tags='shade')
-                pad.create_text(cx,cy,text="拖动框选按钮或文字     ·     松开保存选区     ·     Esc 取消",fill="white",font=font(14,True),tags='shade')
+                pad.create_text(cx,cy,text="拖动框选按钮或文字     ·     松开保存选区     ·     Esc 取消",fill=PAPER,font=font(14,True),tags='shade')
         def begin(e): data["point"]=(e.x,e.y)
         def drag(e):
             if data['point']: select(*data["point"],max(0,min(e.x,a)),max(0,min(e.y,b)))
@@ -121,19 +123,24 @@ def _number(raw,title,low,high,integer=False):
     return n
 
 def _columns(parent,n=2):
-    row=tk.Frame(parent,bg='white')
+    row=tk.Frame(parent,bg=PAPER)
     row.pack(fill='x')
     cols=[]
     for i in range(n):
         row.columnconfigure(i,weight=1,uniform='col')
-        c=tk.Frame(row,bg='white')
+        c=tk.Frame(row,bg=PAPER)
         c.grid(row=0,column=i,sticky='ew',padx=(px(10) if i else 0,0))
         cols.append(c)
     return cols
 
+def _checkbox(parent,text,var,cmd=None,size=13,bold=False,pad=0):
+    return tk.Checkbutton(parent,text=text,variable=var,command=cmd,font=font(size,bold),bg=PAPER,
+                          activebackground=LIGHT,fg=SEA if bold else INK,activeforeground=INK,
+                          highlightbackground=PAPER,highlightcolor=SEA,selectcolor=LIGHT,
+                          cursor='hand2',anchor='w',padx=px(pad))
+
 def _check(parent,text,var,cmd=None):
-    tk.Checkbutton(parent,text=text,variable=var,command=cmd,font=font(13),bg='white',
-                   activebackground='white',fg=INK,padx=0).pack(anchor='w',pady=px(4))
+    _checkbox(parent,text,var,cmd).pack(anchor='w',pady=px(4))
 
 def _retry_fields(parent,data,conditional=False):
     a,b=_columns(parent)
@@ -177,7 +184,7 @@ def _image_options(parent,op,data,suggested):
         limited.set(True)
         toggle()
         for v,n in zip(coords,suggested): v.set(str(n))
-    row=tk.Frame(p,bg='white')
+    row=tk.Frame(p,bg=PAPER)
     row.pack(fill='x',pady=(px(10),0))
     if suggested:
         btn(row,"填入截图附近",fill,small=True).pack(side='right')
@@ -234,7 +241,7 @@ def _download_fields(p,data):
         selected=filedialog.askdirectory(parent=p.winfo_toplevel(),title='选择下载文件夹',initialdir=str(start),mustexist=True)
         if selected: folder.set(str(Path(selected)))
     label(p,'下载文件夹',13,SUB,True).pack(anchor='w',pady=(px(11),px(5)))
-    row=tk.Frame(p,bg='white')
+    row=tk.Frame(p,bg=PAPER)
     row.pack(fill='x')
     btn(row,'选择文件夹',browse,small=True).pack(side='right',padx=(px(6),0))
     entry(row,folder,20).pack(side='left',fill='x',expand=True,ipady=px(6))
@@ -263,20 +270,23 @@ def _text_fields(p,data):
         choices.columnconfigure(column,weight=1,uniform='modes')
         button=tk.Radiobutton(choices,text="追加输入" if key=='type' else KINDS[key],
                               variable=kind,value=key,indicatoron=False,font=font(13,True),
-                              borderwidth=0,highlightthickness=0,relief='flat',offrelief='flat',
-                              cursor='hand2',bg=BG,selectcolor=SEA,activebackground=LIGHT,
-                              activeforeground=SEA,pady=px(6))
+                              borderwidth=0,highlightthickness=1,relief='flat',offrelief='flat',
+                              highlightbackground=BG,highlightcolor=SEA,cursor='hand2',
+                              bg=PAPER,fg=SEA,selectcolor=AMBER,activebackground=LIGHT,
+                              activeforeground=INK,pady=px(5))
         button.grid(row=0,column=column,sticky='ew',padx=px(2),pady=px(2))
         buttons[key]=button
     hint=label(p,"",12,SUB,wraplength=px(435))
     hint.pack(fill='x')
-    fields=tk.Frame(p,bg='white')
-    footer=tk.Frame(p,bg='white',height=1)
+    fields=tk.Frame(p,bg=PAPER)
+    footer=tk.Frame(p,bg=PAPER,height=1)
     footer.pack(fill='x')
-    box=tk.Text(fields,height=4,wrap='word',font=font(15),bd=0,highlightthickness=1,highlightbackground=EDGE,highlightcolor=SEA,bg=BG,fg=INK,padx=px(8),pady=px(6),undo=True)
+    box=tk.Text(fields,height=4,wrap='word',font=font(15),bd=0,highlightthickness=1,
+                highlightbackground=EDGE,highlightcolor=AMBER,bg=BG,fg=INK,insertbackground=INK,
+                selectbackground=SEA,selectforeground=PAPER,padx=px(8),pady=px(6),undo=True)
     box.pack(fill='x',pady=(px(8),0))
     box.insert('1.0',data.get('value',''))
-    row=tk.Frame(fields,bg='white')
+    row=tk.Frame(fields,bg=PAPER)
     row.pack(fill='x',pady=(px(12),px(6)))
     label(row,"插入日期",13,SUB,True).pack(side='left')
     formats=['YYYY-MM-DD','YYYYMMDD','YYYY/MM/DD']
@@ -287,7 +297,7 @@ def _text_fields(p,data):
         box.insert('insert','{'+key+suffix+'}')
         box.see('insert')
         box.focus_set()
-    grid=tk.Frame(fields,bg='white')
+    grid=tk.Frame(fields,bg=PAPER)
     grid.pack(fill='x')
     for i,k in enumerate(('今天','昨天','上周日','上周六','本月第一天','上月第一天','上月最后一天','近7天起')):
         if i<4: grid.columnconfigure(i,weight=1,uniform='date')
@@ -299,10 +309,9 @@ def _text_fields(p,data):
     def update(*args):
         key=kind.get()
         for op,button in buttons.items():
-            button.configure(fg="white" if op==key else INK,
-                             activebackground=SEA if op==key else LIGHT,
-                             activeforeground="white" if op==key else SEA)
-        hint.configure(text=hints[key],fg=SUB if key=='type' else '#A94515')
+            button.configure(fg=INK if op==key else SEA,
+                             activebackground=AMBER if op==key else LIGHT)
+        hint.configure(text=hints[key],fg=SUB if key=='type' else RED)
         clear=key=='clear_text'
         if clear: fields.pack_forget()
         else: fields.pack(fill='x',before=footer)
@@ -381,14 +390,15 @@ def step_form(app,kind,original=None,picture=None):
             except ValueError: value=None
             low=value is not None and minimum<=value<75
             invalid=value is None or not minimum<=value<=100
-            color='#A94515' if low or invalid else SUB
+            color=RED if low or invalid else SUB
             text=f"最低匹配度  {minimum}–100%" + (" · 易误判" if low else "")
             score_title.configure(text=text,fg=color)
-            score_entry.configure(highlightbackground=color if low or invalid else EDGE)
+            score_entry.configure(highlightbackground=color if low or invalid else EDGE,
+                                  highlightcolor=color if low or invalid else AMBER)
         w.watch(score,threshold_hint)
         threshold_hint()
         field(b,"超时秒数  0.5–600",timeout,12)
-        row=tk.Frame(p,bg='white')
+        row=tk.Frame(p,bg=PAPER)
         row.pack(fill='x',pady=(px(12),0))
         summary=label(row,'',12,SUB,wraplength=px(326))
         def describe(*args):
@@ -481,31 +491,31 @@ def schedule_form(app,f):
     w=Sheet(app,"定时设置","按电脑本地时间运行。关闭编辑器后依然生效。\n请保持电脑开机、用户已登录并且桌面未锁定。",438)
     p=w.body
     active=tk.BooleanVar(value=s['enabled'])
-    tk.Checkbutton(p,text="启用此流程的定时执行",variable=active,font=font(15,True),bg="white",activebackground='white',fg=SEA,anchor='w',padx=0).pack(fill='x',pady=(px(14),px(9)))
+    _checkbox(p,"启用此流程的定时执行",active,size=15,bold=True).pack(fill='x',pady=(px(14),px(9)))
     mode=tk.StringVar(value=s['mode'])
     at=tk.StringVar(value=s['at'])
     day=tk.StringVar(value=str(s['day']))
     once=tk.StringVar(value=s['date'])
     days=[tk.BooleanVar(value=i in s['days']) for i in range(7)]
-    row=tk.Frame(p,bg='white')
+    row=tk.Frame(p,bg=PAPER)
     row.pack(fill='x')
     for j,cap in enumerate(["重复方式","运行时间（24 小时制）"]):
-        g=tk.Frame(row,bg='white')
+        g=tk.Frame(row,bg=PAPER)
         g.pack(side='left',expand=True,fill='x',padx=(0 if not j else px(12),0))
         label(g,cap,13,SUB,True).pack(anchor='w',pady=(0,px(6)))
         if not j: choice(g,mode,MODES,14).pack(fill='x',ipady=px(4))
         else: entry(g,at,14).pack(fill='x',ipady=px(6))
-    dynamic=tk.Frame(p,bg='white',height=px(35))
+    dynamic=tk.Frame(p,bg=PAPER,height=px(35))
     dynamic.pack(fill='x',pady=px(12))
     dynamic.pack_propagate(False)
-    weekly=tk.Frame(dynamic,bg='white')
+    weekly=tk.Frame(dynamic,bg=PAPER)
     for i,d in enumerate(DAYS):
-        tk.Checkbutton(weekly,text=d,variable=days[i],font=font(14),padx=px(6),bg='white',activebackground='white',fg=INK).pack(side='left')
-    month=tk.Frame(dynamic,bg='white')
+        _checkbox(weekly,d,days[i],size=14,pad=6).pack(side='left')
+    month=tk.Frame(dynamic,bg=PAPER)
     label(month,'每月第').pack(side='left')
     choice(month,day,[str(x) for x in range(1,32)],4).pack(side='left',padx=px(9))
     label(month,'日   ·   该月无此日期则跳过',13,SUB).pack(side='left')
-    date=tk.Frame(dynamic,bg='white')
+    date=tk.Frame(dynamic,bg=PAPER)
     label(date,'执行日期').pack(side='left')
     entry(date,once,14).pack(side='left',padx=px(10),ipady=px(5))
     label(date,"YYYY-MM-DD",13,SUB).pack(side='left')
@@ -527,8 +537,9 @@ def schedule_form(app,f):
         if picked: picked.pack(anchor='w',fill='x')
         try:
             _,n=read()
-            status.configure(text=("下次运行  " if active.get() else "未启用  ·  预览  ")+n.strftime("%Y-%m-%d  %H:%M"))
-        except Exception: status.configure(text="请检查日期、时间或星期。")
+            status.configure(text=("下次运行  " if active.get() else "未启用  ·  预览  ")+n.strftime("%Y-%m-%d  %H:%M"),
+                             fg=GREEN if active.get() else SUB)
+        except Exception: status.configure(text="请检查日期、时间或星期。",fg=RED)
     for v in (mode,active,at,day,once,*days): w.watch(v,update)
     def ok():
         try:

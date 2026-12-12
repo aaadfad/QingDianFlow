@@ -16,14 +16,18 @@ def example():
 
 class Board(tk.Toplevel):
     def __init__(self,app):
-        super().__init__(app,bg="white")
+        super().__init__(app,bg=PAPER)
         self.title(DEMO)
         self.resizable(False,False)
         center(self,px(440),px(304))
         self.images=[ImageTk.PhotoImage(Image.open(template(x)),master=self) for x in practice_imgs()]
-        label(self,"本地练习板",23,INK,True).pack(anchor="center",pady=(px(30),px(8)))
+        label(self,"本地练习板",23,INK,True).pack(anchor="center",pady=(px(24),0))
+        stroke=tk.Canvas(self,width=px(126),height=px(8),highlightthickness=0,bd=0,bg=PAPER)
+        stroke.pack(pady=(0,px(5)))
+        stroke.create_polygon(*[px(n) for n in (2,6,14,3,54,2,97,2,124,5,67,4,27,6,9,7)],
+                              fill=AMBER,outline='')
         label(self,"这里的按钮只会改变颜色，不会发送任何内容。",13,SUB).pack()
-        self.target=tk.Label(self,image=self.images[0],cursor="hand2",bg="white",bd=0,padx=0,pady=0,highlightthickness=0)
+        self.target=tk.Label(self,image=self.images[0],cursor="hand2",bg=PAPER,bd=0,padx=0,pady=0,highlightthickness=0)
         self.target.pack(pady=px(21))
         self.target.bind('<ButtonRelease-1>',lambda e:self.set(1))
         self.state_text=label(self,"",13,SUB)
@@ -33,7 +37,7 @@ class Board(tk.Toplevel):
     def set(self,n=0):
         self.done=bool(n)
         self.target.config(image=self.images[n])
-        self.state_text.config(text="已完成一次点击，可重置后再练习。" if n else "也可以按 F8，自己截图添加这个按钮。",fg=SEA if n else SUB)
+        self.state_text.config(text="已完成一次点击，可重置后再练习。" if n else "也可以按 F8，自己截图添加这个按钮。",fg=GREEN if n else SUB)
     def destroy(self):
         if getattr(self.master,"board",None) is self: self.master.board=None
         self.images=[]
@@ -54,7 +58,7 @@ def flash(root,pos,point=None):
     if not pos: return
     l,t,a,b=pos
     def marker(x,y,w,h,dot=False):
-        bg="#010203" if dot else "#09D3A9"
+        bg="#010203" if dot else "#24C783"
         v=tk.Toplevel(root,bg=bg)
         v.overrideredirect(True)
         v.geometry(f"{w}x{h}+0+0")
@@ -64,7 +68,7 @@ def flash(root,pos,point=None):
             v.attributes("-transparentcolor",bg)
             canvas=tk.Canvas(v,bg=bg,bd=0,highlightthickness=0,width=w,height=h)
             canvas.pack()
-            canvas.create_oval(1,1,w-2,h-2,fill="#F34F22",outline="white",width=2)
+            canvas.create_oval(1,1,w-2,h-2,fill="#E94B22",outline=PAPER,width=2)
         v.update_idletasks()
         G.SetWindowPos(G.GetAncestor(v.winfo_id(),2),C.HWND_TOPMOST,x,y,w,h,C.SWP_NOACTIVATE|C.SWP_SHOWWINDOW)
         v.after(1200,v.destroy)
@@ -154,10 +158,12 @@ class Session:
             w,h=px(462),px(36)
             left,top=u.GetSystemMetrics(0)-w-8,u.GetSystemMetrics(1)-h-2
             bar.geometry(f"{w}x{h}+{left}+{top}")
-            label(bar,"F12 停止",12,"#FFB8AD",True).pack(side='right',padx=(px(6),px(12)))
-            self.pause_label=label(bar,"F11 暂停",12,'#C7D9FF',True)
+            bar.configure(highlightthickness=1,highlightbackground=AMBER,highlightcolor=AMBER)
+            label(bar,"F12 停止",12,"#FFD0B4",True).pack(side='right',padx=(px(6),px(12)))
+            self.pause_label=label(bar,"F11 暂停",12,LIGHT,True)
+            self.pause_label.configure(padx=px(5),pady=px(2))
             self.pause_label.pack(side='right',padx=px(6))
-            self.msg=label(bar,self.last_status,13,'white',True)
+            self.msg=label(bar,self.last_status,13,PAPER,True)
             self.msg.pack(side='left',padx=px(12))
             bar.update_idletasks()
             self.engine=Runner(self.end,self.say,self.board_request,probe,paused=self.paused,step_mode=step_mode)
@@ -256,7 +262,7 @@ class Session:
         if getattr(self,'was_paused',None)!=paused:
             self.was_paused=paused
             self.pause_label.configure(text=('F11 下一步' if self.step_mode else 'F11 继续') if paused else 'F11 暂停',
-                                       fg='#FFD582' if paused else '#C7D9FF')
+                                       fg=INK if paused else LIGHT, bg=AMBER if paused else NAVY)
         message="正在停止…" if self.end.is_set() else ("已暂停 · " if paused else "")+self.last_status
         if message!=getattr(self,'shown',None):
             self.shown=message

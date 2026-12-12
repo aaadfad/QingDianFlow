@@ -191,11 +191,13 @@ class StudioTests(unittest.TestCase):
 
     def test_drag_release_does_not_start(self):
         launch=Mock()
-        fake=SimpleNamespace(pressed=None,hit=lambda e:e,protected=lambda fn:fn(),hide_tip=lambda:None)
+        fake=SimpleNamespace(pressed=None,hit=lambda e:e,protected=lambda fn:fn(),hide_tip=lambda:None,tint=Mock())
         button=SimpleNamespace(command=launch)
         main.Studio.press(fake,object())
         main.Studio.action(fake,button)
         launch.assert_not_called()
         main.Studio.press(fake,button)
+        fake.tint.assert_called_with(button,3)
         main.Studio.action(fake,button)
+        fake.tint.assert_called_with(button,1)
         launch.assert_called_once()

@@ -3,14 +3,15 @@ from tkinter import messagebox
 
 import pywintypes
 import maintenance as m
-from design import BG, EDGE, INK, SEA, SUB, Sheet, btn, choice, font, label, px, rect, tk, txt
+from design import (AMBER, BG, EDGE, GREEN, INK, LIGHT, PAPER, RED, SEA, SUB,
+                    Sheet, btn, choice, font, label, px, rect, tk, txt)
 
 
 _STORAGE = (
     ('flows', '流程', SEA),
-    ('images', '截图', '#7865CA'),
-    ('logs', '运行记录', '#258675'),
-    ('temp', '临时文件', '#D18A34'),
+    ('images', '截图', '#8065A5'),
+    ('logs', '运行记录', GREEN),
+    ('temp', '临时文件', AMBER),
 )
 _GROUPS = {
     'logs': '过期日志',
@@ -31,10 +32,10 @@ def _size(n):
 
 
 def _box(parent, title, value, bold=False):
-    return tk.Checkbutton(parent, text=title, variable=value, bg='white', activebackground='white',
+    return tk.Checkbutton(parent, text=title, variable=value, bg=PAPER, activebackground=LIGHT,
                           font=font(14 if bold else 13, bold), fg=INK, activeforeground=SEA,
                           bd=0, padx=px(3), pady=px(3), cursor='hand2', highlightthickness=1,
-                          highlightbackground='white', highlightcolor=SEA)
+                          highlightbackground=PAPER, highlightcolor=SEA, selectcolor=LIGHT)
 
 
 class _Settings(Sheet):
@@ -51,17 +52,17 @@ class _Settings(Sheet):
         self.interval = tk.StringVar(self, value=f"{cfg['interval_days']} 天")
 
         p = self.body
-        self.chart = tk.Canvas(p, bg='white', height=px(80), width=px(_WIDTH), bd=0, highlightthickness=0)
+        self.chart = tk.Canvas(p, bg=PAPER, height=px(80), width=px(_WIDTH), bd=0, highlightthickness=0)
         self.chart.pack(fill='x', pady=(px(8), px(10)))
         self._draw(None)
-        top = tk.Frame(p, bg='white')
+        top = tk.Frame(p, bg=PAPER)
         top.pack(fill='x')
         label(top, "手动清理", 15, INK, True).pack(side='left')
         btn(top, "重新扫描", self.refresh, small=True).pack(side='right')
         self.notice = label(top, "", 12, SUB)
         self.notice.pack(side='left', padx=px(12))
 
-        table = tk.Frame(p, bg='white', highlightbackground=EDGE, highlightthickness=1)
+        table = tk.Frame(p, bg=PAPER, highlightbackground=EDGE, highlightthickness=1)
         table.pack(fill='x', pady=(px(6), px(6)))
         table.columnconfigure(1, weight=1)
         notes = dict(logs='', temp='超过 24 小时未更新的残留文件',
@@ -82,16 +83,17 @@ class _Settings(Sheet):
             self.values[key] = count, amount
             self.watch(v, self._selection)
 
-        row = tk.Frame(p, bg='white')
+        row = tk.Frame(p, bg=PAPER)
         row.pack(fill='x')
         self.release = label(row, '', 13, SEA, True)
         self.release.pack(side='left')
         self.clean = btn(row, "清理所选…", self.confirm, small=True)
         self.clean.pack(side='right')
-        self.clean.configure(state='disabled')
+        self.clean.configure(state='disabled', fg=RED, activeforeground=RED, disabledforeground=SUB,
+                             cursor='arrow')
         tk.Frame(p, bg=EDGE, height=1).pack(fill='x', pady=px(10))
 
-        policy = tk.Frame(p, bg='white')
+        policy = tk.Frame(p, bg=PAPER)
         policy.pack(fill='x')
         _box(policy, "启用自动清理", self.enabled, True).pack(side='left')
         self.period = choice(policy, self.interval, [f"{n} 天" for n in m.INTERVAL_DAYS], 6)
@@ -105,7 +107,7 @@ class _Settings(Sheet):
         self._update_enabled()
         self.watch(self.keep, self.refresh)
 
-        footer = tk.Frame(p, bg='white')
+        footer = tk.Frame(p, bg=PAPER)
         footer.pack(fill='x', pady=(px(12), 0))
         label(footer, "运行结束后自动释放识图资源。", 12, SUB).pack(side='left')
         btn(footer, "保存设置", self.apply, True).pack(side='right')
@@ -117,11 +119,11 @@ class _Settings(Sheet):
     def _draw(self, sizes):
         c = self.chart
         c.delete('all')
-        rect(c, 0, 0, _WIDTH, 80, 10, BG)
+        rect(c, 1, 1, _WIDTH-1, 79, 9, BG, EDGE)
         total = sum(sizes[k] for k, _, _ in _STORAGE) if sizes is not None else 0
         txt(c, 15, 19, "本机数据占用", 12, SUB)
         txt(c, 15, 44, _size(total) if sizes is not None else '—', 19, INK, True)
-        c.create_line(px(138), px(13), px(138), px(53), fill=EDGE)
+        c.create_line(px(138), px(13), px(138), px(53), fill=EDGE, dash=(px(4),px(3)))
         start = 15
         c.create_rectangle(px(start), px(65), px(_WIDTH-15), px(71), fill=EDGE, width=0)
         cumulative = 0
@@ -143,7 +145,7 @@ class _Settings(Sheet):
         days = int(self.keep.get().split()[0])
         self.log_note.configure(text=f"超过 {days} 天未更新的日志，按整份删除")
         self.notice.configure(text="扫描中…", fg=SUB)
-        self.clean.configure(state='disabled')
+        self.clean.configure(state='disabled', cursor='arrow')
         try:
             report = self.scan(days)
         except (OSError, ValueError, pywintypes.error) as exc:
@@ -151,7 +153,7 @@ class _Settings(Sheet):
             for count, amount in self.values.values():
                 count.configure(text='—')
                 amount.configure(text='—')
-            self.notice.configure(text="扫描失败，请重试。", fg='#A64532')
+            self.notice.configure(text="扫描失败，请重试。", fg=RED)
             self._selection()
             messagebox.showerror("扫描失败", str(exc)[:250], parent=self)
             return
@@ -164,18 +166,18 @@ class _Settings(Sheet):
             count.configure(text=f"{len(entries):,} 个")
             amount.configure(text=_size(size), fg=INK if entries else SUB)
         warnings = getattr(report, 'warnings', ())
-        self.notice.configure(text=warnings[0] if warnings else "", fg='#995D18')
+        self.notice.configure(text=warnings[0] if warnings else "", fg=RED)
         self._selection()
 
     def _selection(self, *_):
         keys = [k for k, (n, _) in self.totals.items() if n and self.selected[k].get()]
         count = sum(self.totals[k][0] for k in keys)
         size = sum(self.totals[k][1] for k in keys)
-        self.clean.configure(state='normal' if count else 'disabled')
+        self.clean.configure(state='normal' if count else 'disabled', cursor='hand2' if count else 'arrow')
         text = f"已选 {count:,} 个文件，预计可释放 {_size(size)}" if count else "请选择要清理的文件"
         if not any(n for n, _ in self.totals.values()):
             text = "暂无可清理的文件" if self.report is not None else ""
-        self.release.configure(text=text, fg=SEA if count else SUB)
+        self.release.configure(text=text, fg=GREEN if count else SUB)
         return keys, count, size
 
     def confirm(self):
@@ -199,7 +201,7 @@ class _Settings(Sheet):
         if removed < count:
             text += f"已跳过 {count-removed:,} 个文件。"
         if self.report is not None and not getattr(self.report, 'warnings', ()):
-            self.notice.configure(text=text, fg='#13705C')
+            self.notice.configure(text=text, fg=GREEN)
         else:
             messagebox.showinfo("清理结果", text, parent=self)
 
